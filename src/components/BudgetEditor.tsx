@@ -20,7 +20,7 @@ import {
   loadBundle, updateAllocation, addLine, updateLine, deleteLine, uploadQuotation, extractQuotation, updateQuotation,
   deleteQuotation, quotationUrl, saveAllocation, reopenAllocation, deleteAllocation, buildDocModel, readinessIssues,
   quotesForLine, proposedQuote, lineVariance, lineBase, draftComment, quoteAmount, quoteLabel, money, parseMoney,
-  MILESTONE_LABEL, type Allocation, type AllocationBundle, type BudgetLine, type Quotation, type VersionRow, type DocModel,
+  MILESTONE_LABEL, type Milestone, type Allocation, type AllocationBundle, type BudgetLine, type Quotation, type VersionRow, type DocModel,
 } from '../lib/budget';
 import { downloadDocx, downloadPdf } from '../lib/budget-docs';
 import { Button, Empty, inputCls, toast } from './ui';
@@ -267,7 +267,20 @@ function HeaderFields({ a, editable, onSaved }: { a: Allocation; editable: boole
       <Label label="Round">
         <Field value={a.round_label} disabled={!editable} onCommit={(v) => { if (v.trim()) return save({ round_label: v.trim() }); }} />
       </Label>
-      <div className="hidden lg:block" />
+      <Label label="Milestone">
+        <select
+          className={`${inputCls} disabled:bg-slate-50 disabled:text-slate-700`}
+          disabled={!editable}
+          value={a.milestone}
+          onChange={(e) => {
+            const m = e.target.value as Milestone;
+            if (m !== a.milestone && confirm(`Change this allocation to ${MILESTONE_LABEL[m]}? The form title and file name change with it.`)) save({ milestone: m });
+          }}
+        >
+          <option value="m1">Milestone 1</option>
+          <option value="m2">Milestone 2</option>
+        </select>
+      </Label>
       <div className="hidden lg:block" />
       <Label label="Beneficiary representative">
         <Field value={a.beneficiary_rep} disabled={!editable} onCommit={text('beneficiary_rep')} placeholder="Signs for the beneficiary" />
