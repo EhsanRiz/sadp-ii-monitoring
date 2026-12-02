@@ -24,6 +24,7 @@ import {
 } from '../lib/budget';
 import { downloadDocx, downloadPdf } from '../lib/budget-docs';
 import { Button, Empty, inputCls, toast } from './ui';
+import { MoneyInput, moneyText } from './MoneyInput';
 
 type Bundle = AllocationBundle & { versions: VersionRow[] };
 
@@ -154,7 +155,8 @@ function Section({ n, title, hint, children }: { n: number; title: string; hint?
   );
 }
 
-/** Text input that commits on blur / Enter when the value changed. */
+/** Text input that commits on blur / Enter when the value changed.
+ *  Money fields show "M16,829.42" at rest and group thousands while typing. */
 function Field({
   value, onCommit, disabled, placeholder, multiline, className = '', money: isMoney,
 }: {
@@ -166,17 +168,36 @@ function Field({
   className?: string;
   money?: boolean;
 }) {
-  const show = (v: string | number | null) => (v === null || v === undefined ? '' : isMoney ? money(Number(v)) : String(v));
-  const [v, setV] = useState(show(value));
+  const atRest = (v: string | number | null) => (v === null || v === undefined ? '' : isMoney ? money(Number(v)) : String(v));
+  const editing = (v: string | number | null) => (isMoney ? moneyText(v === null || v === undefined || v === '' ? null : Number(v)) : atRest(v));
+  const [v, setV] = useState(atRest(value));
   const [focused, setFocused] = useState(false);
   useEffect(() => {
-    if (!focused) setV(show(value));
+    if (!focused) setV(atRest(value));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, focused]);
   const commit = () => {
     setFocused(false);
-    if (v !== show(value)) onCommit(v);
+    if (v !== editing(value)) onCommit(v);
   };
+  const cls = `${inputCls} disabled:bg-slate-50 disabled:text-slate-700 ${className}`;
+  if (isMoney) {
+    return (
+      <MoneyInput
+        value={v}
+        disabled={disabled}
+        placeholder={placeholder}
+        className={cls}
+        onFocus={() => {
+          setFocused(true);
+          setV(editing(value));
+        }}
+        onChange={setV}
+        onBlur={commit}
+        onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+      />
+    );
+  }
   const props = {
     value: v,
     disabled,
@@ -184,12 +205,12 @@ function Field({
     onFocus: () => setFocused(true),
     onChange: (e: { target: { value: string } }) => setV(e.target.value),
     onBlur: commit,
-    className: `${inputCls} disabled:bg-slate-50 disabled:text-slate-700 ${className}`,
+    className: cls,
   };
   return multiline ? (
     <textarea rows={2} {...props} />
   ) : (
-    <input {...props} inputMode={isMoney ? 'decimal' : undefined} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
+    <input {...props} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
   );
 }
 
@@ -236,7 +257,7 @@ function HeaderFields({ a, editable, onSaved }: { a: Allocation; editable: boole
           money
           value={a.milestone_amount_lsl}
           disabled={!editable}
-          placeholder="e.g. 200,000.00"
+          placeholder="e.g. 200,000"
           onCommit={(v) => {
             const n = moneyPatch(v);
             if (n !== undefined) return save({ milestone_amount_lsl: n });
