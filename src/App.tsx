@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { LayoutGrid, Columns3, List, ListChecks, PlusCircle, Users, LogOut, History } from 'lucide-react';
+import { LayoutGrid, Columns3, List, ListChecks, PlusCircle, Users, LogOut, History, Calculator } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { DataProvider, useData } from './lib/data';
 import type { StageKey } from './lib/stages';
@@ -16,10 +16,11 @@ import { ActionsView } from './components/ActionsView';
 import { PlaceView } from './components/PlaceView';
 import { UsersView } from './components/UsersView';
 import { ActivityView } from './components/ActivityView';
+import { BudgetView } from './components/BudgetView';
 import { EnterpriseDrawer } from './components/EnterpriseDrawer';
 import { BellMenu } from './components/Tasks';
 
-export type View = 'summary' | 'board' | 'list' | 'actions' | 'activity' | 'add' | 'users';
+export type View = 'summary' | 'board' | 'list' | 'actions' | 'budget' | 'activity' | 'add' | 'users';
 export interface ListFilter { stage?: StageKey | 'pending' | 'with_4d' | 'unplaced'; lifecycle?: LifecycleStage; district?: string; owner?: string }
 
 interface Nav {
@@ -65,13 +66,15 @@ const VIEWS: { key: View; label: string; icon: typeof List; admin?: boolean; edi
   { key: 'board', label: 'Board', icon: Columns3 },
   { key: 'list', label: 'Enterprises', icon: List },
   { key: 'actions', label: 'Actions', icon: ListChecks },
+  { key: 'budget', label: 'Budgets', icon: Calculator },
   { key: 'activity', label: 'Activity', icon: History },
   { key: 'add', label: 'Bulk add', icon: PlusCircle, edit: true },
   { key: 'users', label: 'Users', icon: Users, admin: true },
 ];
 
 function readHash(): View {
-  const h = window.location.hash.replace('#', '') as View;
+  // '#budget/<id>' opens an allocation inside the Budgets view
+  const h = window.location.hash.replace('#', '').split('/')[0] as View;
   return VIEWS.some((v) => v.key === h) ? h : 'summary';
 }
 
@@ -166,6 +169,7 @@ function Shell() {
           {view === 'board' && <Board />}
           {view === 'list' && <ListView />}
           {view === 'actions' && <ActionsView />}
+          {view === 'budget' && <BudgetView />}
           {view === 'activity' && <ActivityView />}
           {view === 'add' && canEdit && <PlaceView />}
           {view === 'users' && isAdmin && <UsersView />}
