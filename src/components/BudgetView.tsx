@@ -11,6 +11,8 @@ import { listAllocations, createAllocation, MILESTONE_LABEL, DEFAULT_PFO, money,
 import { BudgetEditor } from './BudgetEditor';
 import { Button, Empty, Modal, inputCls, toast } from './ui';
 import { matches } from './Filters';
+import { EnterprisePicker } from './EnterprisePicker';
+import { MoneyInput } from './MoneyInput';
 
 function hashId(): string | null {
   const m = window.location.hash.match(/^#budget\/([0-9a-f-]{36})$/i);
@@ -182,17 +184,16 @@ function NewAllocation({ open, onClose, existing, onCreated }: { open: boolean; 
   return (
     <Modal open={open} onClose={onClose} title="New budget allocation">
       <div className="space-y-3">
-        <label className="block">
+        <div>
           <span className="mb-1 block text-xs font-medium text-slate-600">Enterprise</span>
-          <select className={inputCls} value={trackingId} onChange={(e) => setTrackingId(e.target.value)}>
-            <option value="">Choose…</option>
-            {items.map((i) => (
-              <option key={i.id} value={i.id}>
-                {i.name} — {i.district}
-              </option>
-            ))}
-          </select>
-        </label>
+          <EnterprisePicker
+            items={items}
+            value={trackingId}
+            onChange={setTrackingId}
+            orgName={(it) => catalog.find((c) => c.enterprise_id === it.enterprise_id)?.organisation_name}
+            autoFocus
+          />
+        </div>
         <div className="grid grid-cols-2 gap-3">
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-slate-600">Milestone</span>
@@ -203,7 +204,7 @@ function NewAllocation({ open, onClose, existing, onCreated }: { open: boolean; 
           </label>
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-slate-600">Milestone amount (M)</span>
-            <input className={inputCls} inputMode="decimal" placeholder="e.g. 200,000" value={amount} onChange={(e) => setAmount(e.target.value)} />
+            <MoneyInput className={inputCls} placeholder="e.g. 200,000" value={amount} onChange={setAmount} />
           </label>
         </div>
         {dup && (
