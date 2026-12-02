@@ -14,6 +14,7 @@ project (see `supabase/`) and is otherwise self-contained.
 - **Board** — drag cards between approval stages.
 - **Enterprises** — filterable list (approval stage + milestone), CSV export.
 - **Actions** — SADP queries + action items by person / due date.
+- **Budgets** — Milestone Budget Allocations (see below).
 - **Activity** — who moved which enterprise, when.
 - **Bulk add** — place enterprises from the 4D enterprise list (admins can add missing ones).
 - **Users** — admins add people (name, phone), issue PINs.
@@ -35,6 +36,45 @@ project (see `supabase/`) and is otherwise self-contained.
 `graduated`, with per-milestone money in `stage_finances` (farmer & SADP
 contribution, budget allocation, fund depletion, report). Approving the M2
 report auto-graduates the enterprise.
+
+## Budget allocations (`#budget`)
+
+Builds the SADP **“Milestone N Budget Allocation”** form for an enterprise from
+supplier quotations, then exports it as the original Word form (.docx) or a PDF
+in the same A4-landscape layout for printing and signatures.
+
+1. **New budget allocation** — pick the enterprise and milestone, enter the
+   milestone amount. Signatories carry over from the enterprise's other
+   allocation; the PFO defaults to Mopeli Mphoto. Project # is left blank.
+2. **Budget items** — typed in from the procurement plan (budgeted amount, an
+   optional “available” amount when part was already used, and the note shown
+   under the amount).
+3. **Quotations** — upload PDFs or phone photos. The `mgp-extract-quotation`
+   edge function reads each one with Claude (supplier, date, number, lines,
+   total, which line of a rate card applies, the matching budget item) and
+   flags anything to check (mistyped figures, totals in the wrong box). Every
+   field can be corrected; a cost share % (e.g. 50% of a shared truck) sets the
+   amount counted.
+4. **Allocation** — choose the proposed supplier per item; *Fill in draft*
+   picks the cheapest and drafts comments. Variance = available (or budgeted)
+   − proposed; 0 prints as NIL.
+5. **Save** — any editor (member/admin) can save. Saving locks the allocation
+   and stores a snapshot in `mgp_budget_versions`; **Reopen** unlocks it as the
+   next version. Every saved version can be downloaded again.
+
+Tables: `mgp_budget_allocations`, `mgp_budget_lines`, `mgp_quotations`,
+`mgp_budget_versions`; files in the private `mgp-quotations` bucket
+(migration `480_mgp_budget_allocations.sql`). The Word template
+`public/templates/budget-allocation.docx` is generated from the SADP form by
+`scripts/budget_template/make_template.py` (re-run it if the form changes).
+The edge function needs the `ANTHROPIC_API_KEY` secret (already used by the
+M1/ESMP extractors).
+
+## Install as an app (PWA)
+
+The tracker is installable: on Android/Chrome use *Install app*; on iPhone use
+Share → *Add to Home Screen*. `public/sw.js` caches only the app shell; data
+always comes live from Supabase.
 
 ## Login
 

@@ -1,0 +1,895 @@
+/**
+ * Budget Allocation editor — one enterprise, one milestone.
+ *
+ *  1. Form details (header + signatories)
+ *  2. Budget items (procurement plan figures, entered by the field officer)
+ *  3. Quotations (upload → read automatically → check/correct)
+ *  4. Allocation (proposed supplier per item, variance, comments)
+ *  5. Preview of the printed form, Save (locks + versions), downloads
+ *
+ * Every field saves on blur. A saved allocation is read-only until reopened.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  ArrowLeft, Upload, FileText, Image as ImageIcon, RefreshCw, Trash2, Plus, Lock, Unlock, Download, AlertTriangle,
+  Loader2, CheckCircle2, Wand2, ExternalLink, History,
+} from 'lucide-react';
+import { supabase } from '../lib/supabase';
+import { useData, fmtDate, fmtDateTime } from '../lib/data';
+import {
+  loadBundle, updateAllocation, addLine, updateLine, deleteLine, uploadQuotation, extractQuotation, updateQuotation,
+  deleteQuotation, quotationUrl, saveAllocation, reopenAllocation, deleteAllocation, buildDocModel, readinessIssues,
+  quotesForLine, proposedQuote, lineVariance, lineBase, draftComment, quoteAmount, quoteLabel, money, parseMoney,
+  MILESTONE_LABEL, type Allocation, type AllocationBundle, type BudgetLine, type Quotation, type VersionRow, type DocModel,
+} from '../lib/budget';
+import { downloadDocx, downloadPdf } from '../lib/budget-docs';
+import { Button, Empty, inputCls, toast } from './ui';
+
+type Bundle = AllocationBundle & { versions: VersionRow[] };
+
+export function BudgetEditor({ id, onBack }: { id: string; onBack: () => void }) {
+  const { canEdit, isAdmin, userName } = useData();
+  const [b, setB] = useState<Bundle | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      setB(await loadBundle(id));
+      setLoadErr(null);
+    } catch (e) {
+      setLoadErr(e instanceof Error ? e.message : String(e));
+    }
+  }, [id]);
+
+  // Live: a colleague's edits (or a quotation finishing) show up here.
+  const timer = useRef<number | null>(null);
+  useEffect(() => {
+    reload();
+    const later = () => {
+      if (timer.current) window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(reload, 400);
+    };
+    const ch = supabase
+      .channel(`mgp-budget-${id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mgp_budget_allocations', filter: `id=eq.${id}` }, later)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mgp_budget_lines', filter: `allocation_id=eq.${id}` }, later)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mgp_quotations', filter: `allocation_id=eq.${id}` }, later)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mgp_budget_versions', filter: `allocation_id=eq.${id}` }, later)
+      .subscribe();
+    return () => {
+      supabase.removeChannel(ch);
+      if (timer.current) window.clearTimeout(timer.current);
+    };
+  }, [id, reload]);
+
+  if (loadErr) return <div className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">Could not load: {loadErr}</div>;
+  if (!b) return <div className="py-10 text-center text-sm text-slate-500">Loading…</div>;
+
+  const a = b.allocation;
+  const locked = a.status === 'saved';
+  const editable = canEdit && !locked;
+
+  // Local patch helpers keep the screen in step without waiting for realtime.
+  const setAlloc = (x: Allocation | null) => x && setB((s) => (s ? { ...s, allocation: x } : s));
+  const setLine = (x: BudgetLine | null) => x && setB((s) => (s ? { ...s, lines: s.lines.map((l) => (l.id === x.id ? x : l)) } : s));
+  const setQuote = (x: Quotation | null) =>
+    x && setB((s) => (s ? { ...s, quotations: s.quotations.some((q) => q.id === x.id) ? s.quotations.map((q) => (q.id === x.id ? x : q)) : [...s.quotations, x] } : s));
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <button onClick={onBack} className="mb-1 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800">
+            <ArrowLeft size={15} /> All budget allocations
+          </button>
+          <h2 className="text-lg font-bold">{a.beneficiary_name}</h2>
+          <p className="text-sm text-slate-500">
+            {MILESTONE_LABEL[a.milestone]} Budget Allocation · {a.district ?? '—'} · version {a.version}
+          </p>
+        </div>
+        <StatusBadge a={a} userName={userName} />
+      </div>
+
+      {locked && (
+        <div className="flex items-start gap-2 rounded-md border border-brand/30 bg-brand-light px-3 py-2 text-sm text-brand-dark">
+          <Lock size={16} className="mt-0.5 shrink-0" />
+          <span>
+            Saved by {userName(a.saved_by)} on {a.saved_at ? fmtDateTime(a.saved_at) : '—'}. It is locked — download it below, or reopen it to make changes
+            (that creates version {a.version + 1}).
+          </span>
+        </div>
+      )}
+
+      <Section n={1} title="Form details" hint="Header and signatories as they appear on the form.">
+        <HeaderFields a={a} editable={editable} onSaved={setAlloc} />
+      </Section>
+
+      <Section n={2} title="Budget items" hint="From the procurement plan. If part of an item was already used, enter the amount left — the variance is worked out from it.">
+        <LinesEditor b={b} editable={editable} onLine={setLine} reload={reload} />
+      </Section>
+
+      <Section n={3} title="Quotations" hint="Upload PDFs or phone photos. Each one is read automatically — check the figures and the item it belongs to.">
+        <QuotationsEditor b={b} editable={editable} onQuote={setQuote} reload={reload} />
+      </Section>
+
+      <Section n={4} title="Allocation" hint="Pick the proposed supplier for each item and check the comments.">
+        <AllocationEditor b={b} editable={editable} onLine={setLine} />
+      </Section>
+
+      <Section n={5} title="Preview, save & download">
+        <Finish b={b} editable={editable} canEdit={canEdit} isAdmin={isAdmin} reload={reload} onBack={onBack} userName={userName} />
+      </Section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Small pieces
+// ---------------------------------------------------------------------------
+
+function StatusBadge({ a, userName }: { a: Allocation; userName: (id: string | null) => string }) {
+  return a.status === 'saved' ? (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-brand/30 bg-brand-light px-2.5 py-1 text-xs font-medium text-brand-dark">
+      <Lock size={13} /> Saved · v{a.version}
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800" title={`Last change by ${userName(a.updated_by)}`}>
+      Draft · v{a.version}
+    </span>
+  );
+}
+
+function Section({ n, title, hint, children }: { n: number; title: string; hint?: string; children: ReactNode }) {
+  return (
+    <section className="rounded-xl border bg-white p-4 shadow-sm">
+      <div className="mb-3 flex items-baseline gap-2">
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand text-xs font-bold text-white">{n}</span>
+        <div>
+          <h3 className="font-semibold">{title}</h3>
+          {hint && <p className="text-xs text-slate-500">{hint}</p>}
+        </div>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** Text input that commits on blur / Enter when the value changed. */
+function Field({
+  value, onCommit, disabled, placeholder, multiline, className = '', money: isMoney,
+}: {
+  value: string | number | null;
+  onCommit: (v: string) => void | Promise<unknown>;
+  disabled?: boolean;
+  placeholder?: string;
+  multiline?: boolean;
+  className?: string;
+  money?: boolean;
+}) {
+  const show = (v: string | number | null) => (v === null || v === undefined ? '' : isMoney ? money(Number(v)) : String(v));
+  const [v, setV] = useState(show(value));
+  const [focused, setFocused] = useState(false);
+  useEffect(() => {
+    if (!focused) setV(show(value));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value, focused]);
+  const commit = () => {
+    setFocused(false);
+    if (v !== show(value)) onCommit(v);
+  };
+  const props = {
+    value: v,
+    disabled,
+    placeholder,
+    onFocus: () => setFocused(true),
+    onChange: (e: { target: { value: string } }) => setV(e.target.value),
+    onBlur: commit,
+    className: `${inputCls} disabled:bg-slate-50 disabled:text-slate-700 ${className}`,
+  };
+  return multiline ? (
+    <textarea rows={2} {...props} />
+  ) : (
+    <input {...props} inputMode={isMoney ? 'decimal' : undefined} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
+  );
+}
+
+function Label({ children, label }: { children: ReactNode; label: string }) {
+  return (
+    <label className="block">
+      <span className="mb-1 block text-xs font-medium text-slate-600">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+const moneyPatch = (s: string) => {
+  const n = parseMoney(s);
+  if (s.trim() && n === null) {
+    toast.err(`“${s}” is not an amount`);
+    return undefined;
+  }
+  return n;
+};
+
+// ---------------------------------------------------------------------------
+// 1. Header
+// ---------------------------------------------------------------------------
+
+function HeaderFields({ a, editable, onSaved }: { a: Allocation; editable: boolean; onSaved: (x: Allocation | null) => void }) {
+  const save = async (patch: Partial<Allocation>) => onSaved(await updateAllocation(a.id, patch));
+  const text = (k: keyof Allocation) => (v: string) => save({ [k]: v.trim() || null } as Partial<Allocation>);
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="sm:col-span-2">
+        <Label label="Name of beneficiary">
+          <Field value={a.beneficiary_name} disabled={!editable} onCommit={(v) => { if (v.trim()) return save({ beneficiary_name: v.trim() }); }} />
+        </Label>
+      </div>
+      <Label label="District">
+        <Field value={a.district} disabled={!editable} onCommit={text('district')} />
+      </Label>
+      <Label label="Project #">
+        <Field value={a.project_number} disabled={!editable} onCommit={text('project_number')} placeholder="(left blank)" />
+      </Label>
+      <Label label="Milestone amount (M)">
+        <Field
+          money
+          value={a.milestone_amount_lsl}
+          disabled={!editable}
+          placeholder="e.g. 200,000.00"
+          onCommit={(v) => {
+            const n = moneyPatch(v);
+            if (n !== undefined) return save({ milestone_amount_lsl: n });
+          }}
+        />
+      </Label>
+      <Label label="Round">
+        <Field value={a.round_label} disabled={!editable} onCommit={(v) => { if (v.trim()) return save({ round_label: v.trim() }); }} />
+      </Label>
+      <div className="hidden lg:block" />
+      <div className="hidden lg:block" />
+      <Label label="Beneficiary representative">
+        <Field value={a.beneficiary_rep} disabled={!editable} onCommit={text('beneficiary_rep')} placeholder="Signs for the beneficiary" />
+      </Label>
+      <Label label="Service provider representative">
+        <Field value={a.sp_rep} disabled={!editable} onCommit={text('sp_rep')} />
+      </Label>
+      <Label label="Checked by (SADP PFO)">
+        <Field value={a.pfo_name} disabled={!editable} onCommit={text('pfo_name')} />
+      </Label>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 2. Budget items
+// ---------------------------------------------------------------------------
+
+function LinesEditor({ b, editable, onLine, reload }: { b: Bundle; editable: boolean; onLine: (l: BudgetLine | null) => void; reload: () => void }) {
+  const lines = [...b.lines].sort((x, y) => x.position - y.position);
+  const totalBudget = lines.reduce((s, l) => s + (Number(l.budgeted_lsl) || 0), 0);
+
+  async function add() {
+    const pos = lines.length ? Math.max(...lines.map((l) => l.position)) + 1 : 0;
+    if (await addLine(b.allocation.id, pos)) reload();
+  }
+  async function remove(l: BudgetLine) {
+    if (!confirm(`Remove “${l.item || 'this item'}”? Quotations assigned to it stay, unassigned.`)) return;
+    if ((await deleteLine(l.id)) !== null) reload();
+  }
+  const money1 = (l: BudgetLine, k: 'budgeted_lsl' | 'available_lsl') => async (v: string) => {
+    const n = moneyPatch(v);
+    if (n !== undefined) onLine(await updateLine(l.id, { [k]: n }));
+  };
+
+  return (
+    <div className="space-y-2">
+      {lines.length === 0 && <Empty>No budget items yet. Add the items from the procurement plan for this milestone.</Empty>}
+      {lines.map((l, i) => (
+        <div key={l.id} className="grid gap-2 rounded-lg border border-slate-200 p-3 sm:grid-cols-[2rem_1fr_9rem_9rem_1fr_auto] sm:items-start">
+          <span className="pt-2 text-sm font-semibold text-slate-400">{i + 1}.</span>
+          <Label label="Budget item">
+            <Field multiline value={l.item} disabled={!editable} placeholder="e.g. TRANSPORTATION OF RAMS AND EWES" onCommit={async (v) => onLine(await updateLine(l.id, { item: v.trim() }))} />
+          </Label>
+          <Label label="Budgeted (M)">
+            <Field money value={l.budgeted_lsl} disabled={!editable} onCommit={money1(l, 'budgeted_lsl')} />
+          </Label>
+          <Label label="Available (M)">
+            <Field money value={l.available_lsl} disabled={!editable} placeholder="= budgeted" onCommit={money1(l, 'available_lsl')} />
+          </Label>
+          <Label label="Note under the amount">
+            <Field multiline value={l.budget_note} disabled={!editable} placeholder="e.g. M88,170.58 used, M16,829.42 left" onCommit={async (v) => onLine(await updateLine(l.id, { budget_note: v.trim() || null }))} />
+          </Label>
+          {editable ? (
+            <button onClick={() => remove(l)} className="mt-6 self-start rounded p-2 text-slate-400 hover:bg-red-50 hover:text-red-600" title="Remove item">
+              <Trash2 size={16} />
+            </button>
+          ) : (
+            <span />
+          )}
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        {editable ? (
+          <Button variant="secondary" size="sm" onClick={add}>
+            <Plus size={14} /> Add budget item
+          </Button>
+        ) : (
+          <span />
+        )}
+        {lines.length > 0 && (
+          <span className="text-sm text-slate-600">
+            Total budgeted <b>{money(totalBudget)}</b>
+            {b.allocation.milestone_amount_lsl !== null && (
+              <> of milestone amount <b>{money(Number(b.allocation.milestone_amount_lsl))}</b></>
+            )}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 3. Quotations
+// ---------------------------------------------------------------------------
+
+function QuotationsEditor({ b, editable, onQuote, reload }: { b: Bundle; editable: boolean; onQuote: (q: Quotation | null) => void; reload: () => void }) {
+  const [busy, setBusy] = useState(0);
+  const [drag, setDrag] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+
+  async function handleFiles(files: FileList | File[]) {
+    const list = Array.from(files);
+    if (!list.length) return;
+    setBusy((n) => n + list.length);
+    // Upload all, then read two at a time.
+    const uploaded: Quotation[] = [];
+    for (const f of list) {
+      const q = await uploadQuotation(b.allocation.id, f);
+      if (q) {
+        uploaded.push(q);
+        onQuote(q);
+      } else setBusy((n) => n - 1);
+    }
+    const queue = [...uploaded];
+    const worker = async () => {
+      for (let q = queue.shift(); q; q = queue.shift()) {
+        onQuote({ ...q, extraction_status: 'extracting' });
+        const done = await extractQuotation(q.id);
+        setBusy((n) => n - 1);
+        if (done) onQuote(done);
+        else reload();
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    toast.ok(uploaded.length === 1 ? 'Quotation read — please check it' : `${uploaded.length} quotations read — please check them`);
+  }
+
+  const sorted = [...b.quotations].sort((x, y) => x.created_at.localeCompare(y.created_at));
+  const unassigned = sorted.filter((q) => !q.line_id);
+
+  return (
+    <div className="space-y-3">
+      {editable && (
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDrag(true);
+          }}
+          onDragLeave={() => setDrag(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDrag(false);
+            handleFiles(e.dataTransfer.files);
+          }}
+          onClick={() => input.current?.click()}
+          className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed px-4 py-6 text-center transition ${drag ? 'border-brand bg-brand-light' : 'border-slate-300 hover:border-brand hover:bg-slate-50'}`}
+        >
+          {busy > 0 ? <Loader2 className="animate-spin text-brand" /> : <Upload className="text-brand" />}
+          <span className="text-sm font-medium">{busy > 0 ? `Reading ${busy} quotation${busy > 1 ? 's' : ''}…` : 'Upload quotations'}</span>
+          <span className="text-xs text-slate-500">PDF, JPG or PNG · drop files here, tap to choose, or take a photo</span>
+          <input
+            ref={input}
+            type="file"
+            multiple
+            accept="application/pdf,image/jpeg,image/png,image/webp"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) handleFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+        </div>
+      )}
+      {sorted.length === 0 && !editable && <Empty>No quotations.</Empty>}
+      {unassigned.length > 0 && b.lines.length > 0 && (
+        <p className="flex items-center gap-1.5 text-xs text-amber-700">
+          <AlertTriangle size={14} /> {unassigned.length} quotation{unassigned.length > 1 ? 's are' : ' is'} not assigned to a budget item yet.
+        </p>
+      )}
+      <div className="grid gap-3 lg:grid-cols-2">
+        {sorted.map((q) => (
+          <QuoteCard key={q.id} q={q} lines={b.lines} editable={editable} onQuote={onQuote} reload={reload} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function QuoteCard({ q, lines, editable, onQuote, reload }: { q: Quotation; lines: BudgetLine[]; editable: boolean; onQuote: (q: Quotation | null) => void; reload: () => void }) {
+  const [rereading, setRereading] = useState(false);
+  const reading = rereading || q.extraction_status === 'extracting' || q.extraction_status === 'pending';
+  const items = q.line_items ?? [];
+  const sortedLines = [...lines].sort((x, y) => x.position - y.position);
+
+  const save = async (patch: Partial<Quotation>) => {
+    const next = { ...q, ...patch };
+    // amount follows the chosen line / share unless typed in directly
+    if (!('amount_lsl' in patch) && ('selected_item_index' in patch || 'share_pct' in patch || 'line_items' in patch || 'quoted_total_lsl' in patch)) {
+      patch.amount_lsl = quoteAmount(next);
+    }
+    onQuote(await updateQuotation(q.id, patch));
+  };
+
+  async function open() {
+    const url = await quotationUrl(q);
+    if (url) window.open(url, '_blank', 'noopener');
+  }
+  async function reread() {
+    setRereading(true);
+    const r = await extractQuotation(q.id);
+    setRereading(false);
+    if (r) onQuote(r);
+    else reload();
+  }
+  async function remove() {
+    if (!confirm(`Delete the quotation from ${quoteLabel(q)}?`)) return;
+    if ((await deleteQuotation(q)) !== null) reload();
+  }
+
+  return (
+    <div className={`rounded-lg border p-3 ${q.extraction_status === 'failed' ? 'border-red-200 bg-red-50/40' : 'border-slate-200'}`}>
+      <div className="mb-2 flex items-start justify-between gap-2">
+        <button onClick={open} className="flex min-w-0 items-center gap-1.5 text-left text-xs text-slate-500 hover:text-brand" title="Open the uploaded file">
+          {q.mime_type === 'application/pdf' ? <FileText size={14} className="shrink-0" /> : <ImageIcon size={14} className="shrink-0" />}
+          <span className="truncate">{q.original_filename ?? 'file'}</span>
+          <ExternalLink size={12} className="shrink-0" />
+        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          {reading ? (
+            <span className="inline-flex items-center gap-1 text-xs text-brand"><Loader2 size={13} className="animate-spin" /> Reading…</span>
+          ) : q.extraction_status === 'done' ? (
+            <span className="inline-flex items-center gap-1 text-xs text-brand-dark"><CheckCircle2 size={13} /> Read</span>
+          ) : q.extraction_status === 'failed' ? (
+            <span className="text-xs font-medium text-red-700">Not read</span>
+          ) : null}
+          {editable && !reading && (
+            <>
+              <button onClick={reread} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="Read again">
+                <RefreshCw size={14} />
+              </button>
+              <button onClick={remove} className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600" title="Delete quotation">
+                <Trash2 size={14} />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {q.extraction_status === 'failed' && q.extraction_notes && <p className="mb-2 text-xs text-red-700">{q.extraction_notes} You can type the details below.</p>}
+
+      <div className="grid grid-cols-2 gap-2">
+        <div className="col-span-2">
+          <Label label="Supplier">
+            <Field value={q.supplier} disabled={!editable || reading} onCommit={(v) => save({ supplier: v.trim() || null })} />
+          </Label>
+        </div>
+        <Label label="Quote date">
+          <input
+            type="date"
+            className={`${inputCls} disabled:bg-slate-50`}
+            disabled={!editable || reading}
+            value={q.quote_date ?? ''}
+            onChange={(e) => save({ quote_date: e.target.value || null })}
+          />
+        </Label>
+        <Label label="Quote no.">
+          <Field value={q.quote_number} disabled={!editable || reading} onCommit={(v) => save({ quote_number: v.trim() || null })} />
+        </Label>
+      </div>
+
+      {items.length > 0 && (
+        <div className="mt-2 overflow-hidden rounded-md border border-slate-200">
+          <table className="w-full text-xs">
+            <thead className="bg-slate-50 text-slate-500">
+              <tr>
+                {items.length > 1 && <th className="w-8 px-2 py-1 text-left" title="Which line applies">Use</th>}
+                <th className="px-2 py-1 text-left">Description</th>
+                <th className="px-2 py-1 text-right">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.length > 1 && (
+                <tr className="border-t">
+                  <td className="px-2 py-1">
+                    <input type="radio" disabled={!editable || reading} checked={q.selected_item_index === null} onChange={() => save({ selected_item_index: null })} />
+                  </td>
+                  <td className="px-2 py-1 italic text-slate-500">Whole quote</td>
+                  <td className="px-2 py-1 text-right">{money(Number(q.quoted_total_lsl ?? items.reduce((s, x) => s + (Number(x.total) || 0), 0)))}</td>
+                </tr>
+              )}
+              {items.map((it, i) => (
+                <tr key={i} className={`border-t ${q.selected_item_index === i ? 'bg-brand-light' : ''}`}>
+                  {items.length > 1 && (
+                    <td className="px-2 py-1">
+                      <input type="radio" disabled={!editable || reading} checked={q.selected_item_index === i} onChange={() => save({ selected_item_index: i })} />
+                    </td>
+                  )}
+                  <td className="px-2 py-1">{it.description}</td>
+                  <td className="whitespace-nowrap px-2 py-1 text-right">{it.total === null ? '—' : money(Number(it.total))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="mt-2 grid grid-cols-[1fr_6rem_9rem] gap-2">
+        <Label label="Budget item">
+          <select
+            className={`${inputCls} disabled:bg-slate-50`}
+            disabled={!editable || reading}
+            value={q.line_id ?? ''}
+            onChange={(e) => save({ line_id: e.target.value || null })}
+          >
+            <option value="">— not assigned —</option>
+            {sortedLines.map((l, i) => (
+              <option key={l.id} value={l.id}>
+                {i + 1}. {l.item.split('\n')[0] || '(unnamed)'}
+              </option>
+            ))}
+          </select>
+        </Label>
+        <Label label="Share %">
+          <Field
+            value={Number(q.share_pct)}
+            disabled={!editable || reading}
+            onCommit={(v) => {
+              const n = Number(v.replace('%', ''));
+              if (!(n > 0 && n <= 100)) return toast.err('Share must be between 1 and 100');
+              return save({ share_pct: n });
+            }}
+          />
+        </Label>
+        <Label label="Amount (M)">
+          <Field
+            money
+            value={q.amount_lsl}
+            disabled={!editable || reading}
+            onCommit={(v) => {
+              const n = moneyPatch(v);
+              if (n !== undefined) return save({ amount_lsl: n });
+            }}
+          />
+        </Label>
+      </div>
+      {q.suggested_item && !q.line_id && <p className="mt-1 text-xs text-slate-500">Looks like: {q.suggested_item}</p>}
+      {q.extraction_status === 'done' && q.extraction_notes && <p className="mt-1 text-xs text-slate-500">{q.extraction_notes}</p>}
+      {q.warnings?.length > 0 && (
+        <ul className="mt-2 space-y-1 rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
+          {q.warnings.map((w, i) => (
+            <li key={i} className="flex gap-1.5">
+              <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+              {w}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 4. Allocation
+// ---------------------------------------------------------------------------
+
+function AllocationEditor({ b, editable, onLine }: { b: Bundle; editable: boolean; onLine: (l: BudgetLine | null) => void }) {
+  const lines = [...b.lines].sort((x, y) => x.position - y.position);
+  const [filling, setFilling] = useState(false);
+
+  async function autofill() {
+    setFilling(true);
+    let changed = 0;
+    for (const l of lines) {
+      const qs = quotesForLine(l, b.quotations).filter((q) => q.amount_lsl !== null);
+      let cur = l;
+      if (!l.proposed_quotation_id && qs.length) {
+        const r = await updateLine(l.id, { proposed_quotation_id: qs[0].id });
+        if (r) {
+          cur = r;
+          onLine(r);
+          changed++;
+        }
+      }
+      if (!cur.comments?.trim() && cur.proposed_quotation_id) {
+        const r = await updateLine(l.id, { comments: draftComment(cur, b.quotations) });
+        if (r) {
+          onLine(r);
+          changed++;
+        }
+      }
+    }
+    setFilling(false);
+    toast.ok(changed ? 'Draft filled in — please check it' : 'Nothing to fill in');
+  }
+
+  if (!lines.length) return <Empty>Add budget items first.</Empty>;
+
+  return (
+    <div className="space-y-3">
+      {editable && (
+        <div className="flex justify-end">
+          <Button variant="secondary" size="sm" onClick={autofill} disabled={filling}>
+            {filling ? <Loader2 size={14} className="animate-spin" /> : <Wand2 size={14} />}
+            Fill in draft (cheapest quote + comments)
+          </Button>
+        </div>
+      )}
+      {lines.map((l, i) => {
+        const qs = quotesForLine(l, b.quotations);
+        const p = proposedQuote(l, b.quotations);
+        const v = lineVariance(l, b.quotations);
+        const base = lineBase(l);
+        return (
+          <div key={l.id} className="rounded-lg border border-slate-200 p-3">
+            <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+              <div className="font-semibold">
+                {i + 1}. {l.item || <span className="text-slate-400">(unnamed item)</span>}
+              </div>
+              <div className="text-sm text-slate-600">
+                {base !== null ? <>Available <b>{money(base)}</b></> : <span className="text-amber-700">No budgeted amount</span>}
+                {v !== null && (
+                  <span className={`ml-3 ${v < 0 ? 'font-semibold text-red-700' : ''}`}>
+                    Variance <b>{v === 0 ? 'NIL' : money(v)}</b>
+                  </span>
+                )}
+              </div>
+            </div>
+            {qs.length === 0 ? (
+              <p className="text-sm text-slate-500">No quotations assigned to this item.</p>
+            ) : (
+              <div className="space-y-1">
+                {qs.map((q) => (
+                  <label key={q.id} className={`flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm ${p?.id === q.id ? 'bg-brand-light' : 'hover:bg-slate-50'}`}>
+                    <input
+                      type="radio"
+                      name={`prop-${l.id}`}
+                      disabled={!editable}
+                      checked={p?.id === q.id}
+                      onChange={async () => onLine(await updateLine(l.id, { proposed_quotation_id: q.id }))}
+                    />
+                    <span className="flex-1">{quoteLabel(q)}</span>
+                    {Number(q.share_pct) < 100 && <span className="text-xs text-slate-500">{Number(q.share_pct)}% share</span>}
+                    <span className="font-medium tabular-nums">{q.amount_lsl === null ? '—' : money(Number(q.amount_lsl))}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+            <div className="mt-2">
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-600">Comments</span>
+                {editable && p && (
+                  <button className="text-xs text-brand hover:underline" onClick={async () => onLine(await updateLine(l.id, { comments: draftComment(l, b.quotations) }))}>
+                    Suggest comment
+                  </button>
+                )}
+              </div>
+              <Field multiline value={l.comments} disabled={!editable} placeholder="Why this supplier; what happens to any balance" onCommit={async (val) => onLine(await updateLine(l.id, { comments: val.trim() || null }))} />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 5. Preview / save / download / versions
+// ---------------------------------------------------------------------------
+
+function Finish({
+  b, editable, canEdit, isAdmin, reload, onBack, userName,
+}: {
+  b: Bundle;
+  editable: boolean;
+  canEdit: boolean;
+  isAdmin: boolean;
+  reload: () => void;
+  onBack: () => void;
+  userName: (id: string | null) => string;
+}) {
+  const a = b.allocation;
+  const model = useMemo(() => buildDocModel(b), [b]);
+  const issues = readinessIssues(b);
+  const [working, setWorking] = useState<string | null>(null);
+
+  async function doSave() {
+    setWorking('save');
+    const v = await saveAllocation(a.id);
+    setWorking(null);
+    if (v !== null) {
+      toast.ok(`Saved as version ${v}`);
+      reload();
+    }
+  }
+  async function doReopen() {
+    if (!confirm(`Reopen for changes? The saved version ${a.version} is kept; edits go into version ${a.version + 1}.`)) return;
+    setWorking('reopen');
+    const v = await reopenAllocation(a.id);
+    setWorking(null);
+    if (v !== null) {
+      toast.ok(`Reopened as version ${v}`);
+      reload();
+    }
+  }
+  async function doDelete() {
+    if (!confirm(`Delete this budget allocation, its quotations and all saved versions? This cannot be undone.`)) return;
+    for (const q of b.quotations) if (q.storage_path) await supabase.storage.from('mgp-quotations').remove([q.storage_path]);
+    if ((await deleteAllocation(a.id)) !== null) onBack();
+  }
+  async function dl(kind: 'docx' | 'pdf', m: DocModel) {
+    setWorking(kind);
+    try {
+      await (kind === 'docx' ? downloadDocx(m) : downloadPdf(m));
+    } catch (e) {
+      toast.err(`Download failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    setWorking(null);
+  }
+
+  const draftName = (m: DocModel): DocModel => (a.status === 'draft' ? { ...m, fileName: `${m.fileName}_DRAFT` } : m);
+
+  return (
+    <div className="space-y-4">
+      <DocPreview m={model} />
+
+      {a.status === 'draft' && issues.length > 0 && (
+        <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <div className="mb-1 font-medium">Before saving:</div>
+          <ul className="list-disc space-y-0.5 pl-5">
+            {issues.map((x, i) => <li key={i}>{x}</li>)}
+          </ul>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        {editable && (
+          <Button onClick={doSave} disabled={issues.length > 0 || working !== null}>
+            {working === 'save' ? <Loader2 size={15} className="animate-spin" /> : <Lock size={15} />} Save allocation
+          </Button>
+        )}
+        {canEdit && a.status === 'saved' && (
+          <Button variant="secondary" onClick={doReopen} disabled={working !== null}>
+            <Unlock size={15} /> Reopen for changes
+          </Button>
+        )}
+        <Button variant="secondary" onClick={() => dl('docx', draftName(model))} disabled={working !== null}>
+          {working === 'docx' ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />} Word (.docx)
+        </Button>
+        <Button variant="secondary" onClick={() => dl('pdf', draftName(model))} disabled={working !== null}>
+          {working === 'pdf' ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />} PDF
+        </Button>
+        {a.status === 'draft' && <span className="text-xs text-slate-500">Drafts download with “DRAFT” in the file name.</span>}
+        {isAdmin && (
+          <Button variant="ghost" className="ml-auto text-red-600" onClick={doDelete} disabled={working !== null}>
+            <Trash2 size={15} /> Delete
+          </Button>
+        )}
+      </div>
+
+      {b.versions.length > 0 && (
+        <div>
+          <div className="mb-1 flex items-center gap-1.5 text-sm font-medium text-slate-700">
+            <History size={15} /> Saved versions
+          </div>
+          <ul className="divide-y rounded-md border text-sm">
+            {b.versions.map((v) => {
+              const vm = buildDocModel(v.snapshot);
+              return (
+                <li key={v.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                  <span className="font-medium">Version {v.version}</span>
+                  <span className="text-slate-500">
+                    saved by {userName(v.saved_by)} · {fmtDate(v.saved_at)}
+                  </span>
+                  <span className="ml-auto flex gap-1">
+                    <Button size="sm" variant="ghost" onClick={() => dl('docx', vm)} disabled={working !== null}>
+                      <Download size={13} /> .docx
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => dl('pdf', vm)} disabled={working !== null}>
+                      <Download size={13} /> PDF
+                    </Button>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** On-screen replica of the form's table (scrolls sideways on phones). */
+function DocPreview({ m }: { m: DocModel }) {
+  const red = 'text-[#EE0000]';
+  return (
+    <div className="overflow-x-auto rounded-lg border bg-white">
+      <div className="min-w-[880px] p-4 font-serif text-[12px] font-bold leading-snug text-black">
+        <div className="text-center text-[14px]">MINISTRY OF AGRICULTURE &amp; FOOD SECURITY</div>
+        <div className="text-center text-[14px]">SMALLHOLDER AGRICULTURE DEVELOPMENT PROJECT (SADP) II</div>
+        <div className="text-center">
+          ROUND <span className={`${red} underline`}>{m.round}</span> MGP GRANT
+        </div>
+        <div className="mt-2 text-center">
+          Milestone <span className={red}>{m.milestone_no}</span> Budget Allocation
+        </div>
+        <div className="mt-2 grid grid-cols-[11rem_1rem_1fr_auto] gap-y-1 px-4">
+          <span>DISTRICT</span>
+          <span>:</span>
+          <span className="col-span-2">{m.district}</span>
+          <span>NAME OF BENEFICIARY</span>
+          <span>:</span>
+          <span>{m.beneficiary}</span>
+          <span>PROJECT # :{m.project_number}</span>
+        </div>
+        <table className="mt-2 w-full table-fixed border-collapse border border-black">
+          <colgroup>
+            {[1658, 1670, 1743, 2087, 2037, 1819, 4536].map((w, i) => (
+              <col key={i} style={{ width: `${(w / 15550) * 100}%` }} />
+            ))}
+          </colgroup>
+          <thead>
+            <tr className="bg-[#D9D9D9]">
+              <td colSpan={7} className="border border-black px-2 py-1 text-center">
+                Milestone Amount : <span className={red}>{m.milestone_amount || '—'}</span>
+                <span className="ml-10">Milestone :</span>
+                <span className={red}>{m.milestone_no}</span>
+              </td>
+            </tr>
+            <tr className="bg-[#D9D9D9] text-left align-top">
+              {['Budget Item', 'Budgeted Amount (Procurement Plan)', 'Actual Amount (Quotations)', 'Quoted Suppliers', 'Proposed Supplier', 'Variance (+/- if any)', 'Comments (if any)'].map((h) => (
+                <th key={h} className="border border-black px-1.5 py-1 font-bold">
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {m.lines.length === 0 && (
+              <tr className="bg-[#EEECE1]">
+                <td colSpan={7} className="border border-black px-2 py-4 text-center font-normal text-slate-500">
+                  Budget items appear here.
+                </td>
+              </tr>
+            )}
+            {m.lines.map((l, i) => (
+              <tr key={i} className="bg-[#EEECE1] align-top">
+                {[l.item, l.budgeted, l.quoted_amounts, l.quoted_suppliers, l.proposed, l.variance, l.comments].map((c, j) => (
+                  <td key={j} className="whitespace-pre-line border border-black px-1.5 py-1">
+                    {c}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="mt-4 grid grid-cols-2 gap-x-10 gap-y-1 px-4 text-[11px]">
+          <span>On Behalf of the Beneficiary: <i>{m.beneficiary_rep || '—'}</i></span>
+          <span>On Behalf of the Service Provider: <i>{m.sp_rep || '—'}</i></span>
+          <span>Checked by (SADP PFO): <i>{m.pfo || '—'}</i></span>
+        </div>
+      </div>
+    </div>
+  );
+}
