@@ -273,7 +273,12 @@ export async function loadBundle(id: string): Promise<AllocationBundle & { versi
 async function run<T>(p: PromiseLike<{ data: T; error: unknown }>, okMsg?: string): Promise<T | null> {
   const { data, error } = await p;
   if (error) {
-    toast.err(errMsg(error));
+    const msg = errMsg(error);
+    toast.err(
+      /mgp_budget_allocations_tracking_id_milestone_key|duplicate key/i.test(msg)
+        ? 'This enterprise already has a budget allocation for that milestone — open that one instead.'
+        : msg,
+    );
     return null;
   }
   if (okMsg) toast.ok(okMsg);
