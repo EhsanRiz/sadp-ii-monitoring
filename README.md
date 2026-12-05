@@ -70,6 +70,26 @@ Tables: `mgp_budget_allocations`, `mgp_budget_lines`, `mgp_quotations`,
 The edge function needs the `ANTHROPIC_API_KEY` secret (already used by the
 M1/ESMP extractors).
 
+### Purchases & suppliers (`#budget/purchases`, `#budget/suppliers`)
+
+What each enterprise is buying, from whom, for how much — for internal monitoring.
+
+- Every budget item has a **category** (structure, livestock/planting material,
+  feed & inputs, water, equipment, shade nets, transport, labour, other). The
+  database guesses it from the item name (`mgp_budget_guess_category`); people
+  can change it. **Quantity / unit** are filled in from the chosen quote when it
+  shows one, giving a unit price.
+- Quotations are linked to a **supplier register** (`mgp_suppliers`) by
+  normalised name; other spellings are kept as aliases. Admins merge likely
+  duplicates on the Suppliers tab (`mgp_supplier_merge`).
+- **Purchases** groups items by enterprise, category, supplier or district, with
+  spend-by-category, single-quote flags and CSV export. *Saved only* counts the
+  signed record (for a reopened allocation, its last saved version); *Include
+  drafts* uses current working copies.
+- Admins can **clean up unused files** left in the quotations bucket.
+
+Migration `490_mgp_purchases.sql`.
+
 ## Install as an app (PWA)
 
 The tracker is installable: on Android/Chrome use *Install app*; on iPhone use

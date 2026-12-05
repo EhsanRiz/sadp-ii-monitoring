@@ -4,15 +4,24 @@
  * link or a refresh lands back on it.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Lock, FileSpreadsheet } from 'lucide-react';
+import { Plus, Lock, FileSpreadsheet, Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useData, fmtDateTime } from '../lib/data';
-import { listAllocations, createAllocation, MILESTONE_LABEL, DEFAULT_PFO, money, parseMoney, type Allocation, type Milestone } from '../lib/budget';
+import { listAllocations, createAllocation, cleanupOrphanFiles, MILESTONE_LABEL, DEFAULT_PFO, money, parseMoney, type Allocation, type Milestone } from '../lib/budget';
 import { BudgetEditor } from './BudgetEditor';
 import { Button, Empty, Modal, inputCls, toast } from './ui';
 import { matches } from './Filters';
 import { EnterprisePicker } from './EnterprisePicker';
 import { MoneyInput } from './MoneyInput';
+import { PurchasesView } from './PurchasesView';
+import { SuppliersView } from './SuppliersView';
+import { loadPurchaseData, type PurchaseData } from '../lib/purchases';
+
+type Tab = 'allocations' | 'purchases' | 'suppliers';
+function hashTab(): Tab {
+  const h = window.location.hash;
+  return h === '#budget/purchases' ? 'purchases' : h === '#budget/suppliers' ? 'suppliers' : 'allocations';
+}
 
 function hashId(): string | null {
   const m = window.location.hash.match(/^#budget\/([0-9a-f-]{36})$/i);
@@ -20,9 +29,56 @@ function hashId(): string | null {
 }
 
 export function BudgetView() {
-  const { items, canEdit, userName } = useData();
+  const { items, canEdit, isAdmin, userName } = useData();
   const [rows, setRows] = useState<Allocation[] | null>(null);
   const [openId, setOpenId] = useState<string | null>(hashId());
+  const [tab, setTab] = useState<Tab>(hashTab());
+  const [pdata, setPdata] = useState<PurchaseData | null>(null);
+  const [cleaning, setCleaning] = useState(false);
+
+  const reloadPurchases = useCallback(async () => {
+    try {
+      setPdata(await loadPurchaseData());
+    } catch (e) {
+      toast.err(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+  useEffect(() => {
+    if (tab === 'allocations') return;
+    reloadPurchases();
+    let t: number | null = null;
+    const later = () => {
+      if (t) window.clearTimeout(t);
+      t = window.setTimeout(reloadPurchases, 600);
+    };
+    const ch = supabase
+      .channel('mgp-purchases-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mgp_budget_lines' }, later)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mgp_quotations' }, later)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mgp_suppliers' }, later)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mgp_budget_versions' }, later)
+      .subscribe();
+    return () => {
+      supabase.removeChannel(ch);
+      if (t) window.clearTimeout(t);
+    };
+  }, [tab, reloadPurchases]);
+
+  const goTab = (t: Tab) => {
+    window.location.hash = t === 'allocations' ? 'budget' : `budget/${t}`;
+    setTab(t);
+  };
+
+  async function cleanup() {
+    setCleaning(true);
+    try {
+      const n = await cleanupOrphanFiles();
+      toast.ok(n ? `Removed ${n} unused quotation file${n > 1 ? 's' : ''}` : 'No unused files');
+    } catch (e) {
+      toast.err(e instanceof Error ? e.message : String(e));
+    }
+    setCleaning(false);
+  }
   const [creating, setCreating] = useState(false);
   const [search, setSearch] = useState('');
 
@@ -44,6 +100,7 @@ export function BudgetView() {
     const onHash = () => {
       const id = hashId();
       setOpenId(id);
+      setTab(hashTab());
       if (!id) reload(); // e.g. phone Back button from the editor
     };
     window.addEventListener('hashchange', onHash);
@@ -54,7 +111,7 @@ export function BudgetView() {
   }, [reload]);
 
   const open = (id: string | null) => {
-    window.location.hash = id ? `budget/${id}` : 'budget';
+    window.location.hash = id ? `budget/${id}` : tab === 'allocations' ? 'budget' : `budget/${tab}`;
     setOpenId(id);
     window.scrollTo(0, 0);
   };
@@ -70,15 +127,37 @@ export function BudgetView() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold">Budget allocations</h2>
-          <p className="text-sm text-slate-500">Milestone budget allocations built from supplier quotations, ready to print for signatures.</p>
+          <p className="text-sm text-slate-500">Milestone budget allocations built from supplier quotations — and what each enterprise is buying, from whom.</p>
         </div>
-        {canEdit && (
+        {canEdit && tab === 'allocations' && (
           <Button onClick={() => setCreating(true)}>
             <Plus size={16} /> New budget allocation
           </Button>
         )}
       </div>
 
+      <div className="flex gap-1 border-b">
+        {(
+          [
+            ['allocations', 'Allocations'],
+            ['purchases', 'Purchases'],
+            ['suppliers', 'Suppliers'],
+          ] as [Tab, string][]
+        ).map(([k, l]) => (
+          <button
+            key={k}
+            onClick={() => goTab(k)}
+            className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${tab === k ? 'border-brand text-brand' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+          >
+            {l}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'purchases' && (pdata ? <PurchasesView data={pdata} onOpen={(id) => open(id)} /> : <div className="py-8 text-center text-sm text-slate-500">Loading…</div>)}
+      {tab === 'suppliers' && (pdata ? <SuppliersView data={pdata} reload={reloadPurchases} /> : <div className="py-8 text-center text-sm text-slate-500">Loading…</div>)}
+
+      {tab === 'allocations' && (<>
       <input className={`${inputCls} max-w-sm`} placeholder="Search enterprise…" value={search} onChange={(e) => setSearch(e.target.value)} />
 
       {rows === null ? (
@@ -124,6 +203,15 @@ export function BudgetView() {
           </table>
         </div>
       )}
+
+      {isAdmin && (
+        <div className="flex justify-end">
+          <Button variant="ghost" size="sm" onClick={cleanup} disabled={cleaning} title="Delete uploaded files that no quotation uses any more">
+            <Trash2 size={13} /> Clean up unused files
+          </Button>
+        </div>
+      )}
+      </>)}
 
       <NewAllocation
         open={creating}
