@@ -20,7 +20,7 @@ import {
   loadBundle, updateAllocation, addLine, updateLine, deleteLine, uploadQuotation, extractQuotation, updateQuotation,
   deleteQuotation, quotationUrl, saveAllocation, reopenAllocation, deleteAllocation, buildDocModel, readinessIssues,
   quotesForLine, proposedQuote, lineVariance, lineBase, draftComment, quoteAmount, quoteLabel, money, parseMoney,
-  MILESTONE_LABEL, type Milestone, type Allocation, type AllocationBundle, type BudgetLine, type Quotation, type VersionRow, type DocModel,
+  MILESTONE_LABEL, CATEGORIES, quoteQuantity, type Category, type Milestone, type Allocation, type AllocationBundle, type BudgetLine, type Quotation, type VersionRow, type DocModel,
 } from '../lib/budget';
 import { downloadDocx, downloadPdf } from '../lib/budget-docs';
 import { Button, Empty, inputCls, toast } from './ui';
@@ -322,9 +322,23 @@ function LinesEditor({ b, editable, onLine, reload }: { b: Bundle; editable: boo
       {lines.map((l, i) => (
         <div key={l.id} className="grid gap-2 rounded-lg border border-slate-200 p-3 sm:grid-cols-[2rem_1fr_9rem_9rem_1fr_auto] sm:items-start">
           <span className="pt-2 text-sm font-semibold text-slate-400">{i + 1}.</span>
-          <Label label="Budget item">
-            <Field multiline value={l.item} disabled={!editable} placeholder="e.g. TRANSPORTATION OF RAMS AND EWES" onCommit={async (v) => onLine(await updateLine(l.id, { item: v.trim() }))} />
-          </Label>
+          <div className="space-y-1.5">
+            <Label label="Budget item">
+              <Field multiline value={l.item} disabled={!editable} placeholder="e.g. TRANSPORTATION OF RAMS AND EWES" onCommit={async (v) => onLine(await updateLine(l.id, { item: v.trim() }))} />
+            </Label>
+            <select
+              className={`${inputCls} py-1.5 text-xs disabled:bg-slate-50 ${l.category ? '' : 'border-amber-300 text-amber-800'}`}
+              disabled={!editable}
+              value={l.category ?? ''}
+              title="Category"
+              onChange={async (e) => onLine(await updateLine(l.id, { category: (e.target.value || null) as Category | null }))}
+            >
+              <option value="">Category — choose…</option>
+              {CATEGORIES.map((c) => (
+                <option key={c.key} value={c.key}>{c.label}</option>
+              ))}
+            </select>
+          </div>
           <Label label="Budgeted (M)">
             <Field money value={l.budgeted_lsl} disabled={!editable} onCommit={money1(l, 'budgeted_lsl')} />
           </Label>
@@ -639,7 +653,7 @@ function AllocationEditor({ b, editable, onLine }: { b: Bundle; editable: boolea
       const qs = quotesForLine(l, b.quotations).filter((q) => q.amount_lsl !== null);
       let cur = l;
       if (!l.proposed_quotation_id && qs.length) {
-        const r = await updateLine(l.id, { proposed_quotation_id: qs[0].id });
+        const r = await updateLine(l.id, { proposed_quotation_id: qs[0].id, ...(l.quantity === null && quoteQuantity(qs[0]) ? { quantity: quoteQuantity(qs[0]) } : {}) });
         if (r) {
           cur = r;
           onLine(r);
@@ -701,7 +715,9 @@ function AllocationEditor({ b, editable, onLine }: { b: Bundle; editable: boolea
                       name={`prop-${l.id}`}
                       disabled={!editable}
                       checked={p?.id === q.id}
-                      onChange={async () => onLine(await updateLine(l.id, { proposed_quotation_id: q.id }))}
+                      onChange={async () =>
+                        onLine(await updateLine(l.id, { proposed_quotation_id: q.id, ...(l.quantity === null && quoteQuantity(q) ? { quantity: quoteQuantity(q) } : {}) }))
+                      }
                     />
                     <span className="flex-1">{quoteLabel(q)}</span>
                     {Number(q.share_pct) < 100 && <span className="text-xs text-slate-500">{Number(q.share_pct)}% share</span>}
@@ -710,6 +726,26 @@ function AllocationEditor({ b, editable, onLine }: { b: Bundle; editable: boolea
                 ))}
               </div>
             )}
+            <div className="mt-2 grid grid-cols-[7rem_9rem_1fr] items-end gap-2">
+              <Label label="Quantity">
+                <Field
+                  value={l.quantity}
+                  disabled={!editable}
+                  placeholder="—"
+                  onCommit={async (v) => {
+                    const n = v.trim() ? Number(v.replace(/,/g, '')) : null;
+                    if (n !== null && !(n > 0)) return toast.err('Quantity must be a positive number');
+                    onLine(await updateLine(l.id, { quantity: n }));
+                  }}
+                />
+              </Label>
+              <Label label="Unit">
+                <Field value={l.unit} disabled={!editable} placeholder="e.g. bags, chicks" onCommit={async (v) => onLine(await updateLine(l.id, { unit: v.trim() || null }))} />
+              </Label>
+              <span className="pb-2 text-xs text-slate-500">
+                {l.quantity && p?.amount_lsl != null ? <>Unit price <b>{money(Number(p.amount_lsl) / Number(l.quantity))}</b>{l.unit ? ` per ${l.unit.replace(/s$/, '')}` : ''}</> : 'Quantity is filled in from the quote when it shows one.'}
+              </span>
+            </div>
             <div className="mt-2">
               <div className="mb-1 flex items-center justify-between">
                 <span className="text-xs font-medium text-slate-600">Comments</span>

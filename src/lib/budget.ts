@@ -44,6 +44,10 @@ export interface BudgetLine {
   available_lsl: number | null;
   proposed_quotation_id: string | null;
   comments: string | null;
+  /** 490: what is being bought */
+  category: Category | null;
+  quantity: number | null;
+  unit: string | null;
   updated_by: string | null;
   updated_at: string;
 }
@@ -64,6 +68,8 @@ export interface Quotation {
   mime_type: string | null;
   size_bytes: number | null;
   supplier: string | null;
+  /** 490: the supplier register entry this quote is linked to (set by the database) */
+  supplier_id?: string | null;
   quote_date: string | null;
   quote_number: string | null;
   quoted_total_lsl: number | null;
@@ -94,6 +100,30 @@ export interface AllocationBundle {
   allocation: Allocation;
   lines: BudgetLine[];
   quotations: Quotation[];
+}
+
+export type Category = 'structure' | 'livestock' | 'feed' | 'water' | 'equipment' | 'shade_net' | 'transport' | 'labour' | 'other';
+
+export const CATEGORIES: { key: Category; label: string; color: string }[] = [
+  { key: 'structure', label: 'Structure & building materials', color: '#A78C83' },
+  { key: 'livestock', label: 'Livestock / planting material', color: '#008C44' },
+  { key: 'feed', label: 'Feed & inputs', color: '#A6CC38' },
+  { key: 'water', label: 'Water (borehole, tanks, irrigation)', color: '#00ADEF' },
+  { key: 'equipment', label: 'Equipment & tools', color: '#7F6B64' },
+  { key: 'shade_net', label: 'Shade nets & tunnels', color: '#4FB3A9' },
+  { key: 'transport', label: 'Transport', color: '#E0A526' },
+  { key: 'labour', label: 'Labour', color: '#C06C84' },
+  { key: 'other', label: 'Other', color: '#94A3B8' },
+];
+export const CATEGORY_LABEL = Object.fromEntries(CATEGORIES.map((c) => [c.key, c.label])) as Record<Category, string>;
+
+/** The quote line a quantity can be read from: the chosen line, or the only line. */
+export function quoteQuantity(q: Quotation | undefined): number | null {
+  if (!q) return null;
+  const items = q.line_items ?? [];
+  const it = q.selected_item_index !== null ? items[q.selected_item_index] : items.length === 1 ? items[0] : undefined;
+  const n = it?.qty;
+  return typeof n === 'number' && n > 0 ? n : null;
 }
 
 export const MILESTONE_LABEL: Record<Milestone, string> = { m1: 'Milestone 1', m2: 'Milestone 2' };
@@ -405,4 +435,34 @@ export function readinessIssues({ allocation: a, lines, quotations }: Allocation
   const busy = quotations.filter((q) => q.extraction_status === 'extracting' || q.extraction_status === 'pending');
   if (busy.length) out.push(`${busy.length} quotation(s) are still being read.`);
   return out;
+}
+
+/**
+ * Admin clean-up: delete uploaded quotation files that no quotation points to
+ * any more (e.g. left behind when an allocation was deleted outside the app).
+ * Returns how many files were removed.
+ */
+export async function cleanupOrphanFiles(): Promise<number> {
+  const bucket = supabase.storage.from('mgp-quotations');
+  const [{ data: folders, error }, { data: used, error: e2 }] = await Promise.all([
+    bucket.list('', { limit: 1000 }),
+    supabase.from('mgp_quotations').select('storage_path'),
+  ]);
+  if (error || e2) throw error ?? e2;
+  const keep = new Set((used ?? []).map((r: { storage_path: string | null }) => r.storage_path).filter(Boolean));
+  const orphans: string[] = [];
+  for (const f of folders ?? []) {
+    if (f.id) continue; // a file at the root — not one of ours
+    const { data: files, error: e3 } = await bucket.list(f.name, { limit: 1000 });
+    if (e3) throw e3;
+    for (const x of files ?? []) {
+      const path = `${f.name}/${x.name}`;
+      if (x.id && !keep.has(path)) orphans.push(path);
+    }
+  }
+  if (orphans.length) {
+    const { error: e4 } = await bucket.remove(orphans);
+    if (e4) throw e4;
+  }
+  return orphans.length;
 }
