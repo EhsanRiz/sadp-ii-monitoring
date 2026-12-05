@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft, Upload, FileText, Image as ImageIcon, RefreshCw, Trash2, Plus, Lock, Unlock, Download, AlertTriangle,
-  Loader2, CheckCircle2, Wand2, ExternalLink, History,
+  Loader2, CheckCircle2, Wand2, ExternalLink, History, Send, BadgeCheck, Undo2,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useData, fmtDate, fmtDateTime } from '../lib/data';
@@ -20,10 +20,10 @@ import {
   loadBundle, updateAllocation, addLine, updateLine, deleteLine, uploadQuotation, extractQuotation, updateQuotation,
   deleteQuotation, quotationUrl, saveAllocation, reopenAllocation, deleteAllocation, buildDocModel, readinessIssues,
   quotesForLine, proposedQuote, lineVariance, lineBase, draftComment, quoteAmount, quoteLabel, money, parseMoney,
-  MILESTONE_LABEL, CATEGORIES, quoteQuantity, type Category, type Milestone, type Allocation, type AllocationBundle, type BudgetLine, type Quotation, type VersionRow, type DocModel,
+  MILESTONE_LABEL, STATUS_META, isLocked, submitAllocation, recordDecision, diffBundles, versionBundle, CATEGORIES, quoteQuantity, type Category, type Milestone, type Allocation, type AllocationBundle, type BudgetLine, type Quotation, type VersionRow, type DocModel, type Change,
 } from '../lib/budget';
 import { downloadDocx, downloadPdf } from '../lib/budget-docs';
-import { Button, Empty, inputCls, toast } from './ui';
+import { Button, Empty, Modal, inputCls, toast } from './ui';
 import { MoneyInput, moneyText } from './MoneyInput';
 
 type Bundle = AllocationBundle & { versions: VersionRow[] };
@@ -67,7 +67,7 @@ export function BudgetEditor({ id, onBack }: { id: string; onBack: () => void })
   if (!b) return <div className="py-10 text-center text-sm text-slate-500">Loading…</div>;
 
   const a = b.allocation;
-  const locked = a.status === 'saved';
+  const locked = isLocked(a);
   const editable = canEdit && !locked;
 
   // Local patch helpers keep the screen in step without waiting for realtime.
@@ -91,15 +91,7 @@ export function BudgetEditor({ id, onBack }: { id: string; onBack: () => void })
         <StatusBadge a={a} userName={userName} />
       </div>
 
-      {locked && (
-        <div className="flex items-start gap-2 rounded-md border border-brand/30 bg-brand-light px-3 py-2 text-sm text-brand-dark">
-          <Lock size={16} className="mt-0.5 shrink-0" />
-          <span>
-            Saved by {userName(a.saved_by)} on {a.saved_at ? fmtDateTime(a.saved_at) : '—'}. It is locked — download it below, or reopen it to make changes
-            (that creates version {a.version + 1}).
-          </span>
-        </div>
-      )}
+      <StatusBanner a={a} userName={userName} />
 
       <Section n={1} title="Form details" hint="Header and signatories as they appear on the form.">
         <HeaderFields a={a} editable={editable} onSaved={setAlloc} />
@@ -129,14 +121,61 @@ export function BudgetEditor({ id, onBack }: { id: string; onBack: () => void })
 // ---------------------------------------------------------------------------
 
 function StatusBadge({ a, userName }: { a: Allocation; userName: (id: string | null) => string }) {
-  return a.status === 'saved' ? (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-brand/30 bg-brand-light px-2.5 py-1 text-xs font-medium text-brand-dark">
-      <Lock size={13} /> Saved · v{a.version}
+  const m = STATUS_META[a.status];
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${m.chip}`} title={`Last change by ${userName(a.status_by ?? a.updated_by)}`}>
+      {isLocked(a) && <Lock size={13} />} {m.label} · v{a.version}
     </span>
-  ) : (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800" title={`Last change by ${userName(a.updated_by)}`}>
-      Draft · v{a.version}
-    </span>
+  );
+}
+
+function StatusBanner({ a, userName }: { a: Allocation; userName: (id: string | null) => string }) {
+  const box = 'flex items-start gap-2 rounded-md border px-3 py-2 text-sm';
+  if (a.status === 'draft') {
+    return a.version > 1 && a.reopen_reason ? (
+      <div className={`${box} border-amber-200 bg-amber-50 text-amber-900`}>
+        <History size={16} className="mt-0.5 shrink-0" />
+        <span>
+          <b>Version {a.version}</b> started by {userName(a.status_by ?? null)}
+          {a.status_at ? ` on ${fmtDate(a.status_at)}` : ''}: “{a.reopen_reason}”
+        </span>
+      </div>
+    ) : null;
+  }
+  const saved = `Version ${a.version} saved by ${userName(a.saved_by)} on ${a.saved_at ? fmtDateTime(a.saved_at) : '—'}.`;
+  if (a.status === 'saved')
+    return (
+      <div className={`${box} border-brand/30 bg-brand-light text-brand-dark`}>
+        <Lock size={16} className="mt-0.5 shrink-0" />
+        <span>{saved} Locked — download it for signatures, then record when it is submitted to SADP (below).</span>
+      </div>
+    );
+  if (a.status === 'submitted')
+    return (
+      <div className={`${box} border-sky-200 bg-sky-50 text-sky-900`}>
+        <Send size={16} className="mt-0.5 shrink-0" />
+        <span>
+          {saved} Submitted to SADP on <b>{fmtDate(a.submitted_on ?? null)}</b> — record SADP’s decision when it comes back.
+        </span>
+      </div>
+    );
+  if (a.status === 'approved')
+    return (
+      <div className={`${box} border-emerald-300 bg-emerald-50 text-emerald-900`}>
+        <BadgeCheck size={16} className="mt-0.5 shrink-0" />
+        <span>
+          <b>Approved by SADP</b> on {fmtDate(a.decision_on ?? null)} (submitted {fmtDate(a.submitted_on ?? null)}). This is the official version
+          {a.sadp_comments ? <> — SADP: “{a.sadp_comments}”</> : null}.
+        </span>
+      </div>
+    );
+  return (
+    <div className={`${box} border-red-200 bg-red-50 text-red-900`}>
+      <Undo2 size={16} className="mt-0.5 shrink-0" />
+      <span>
+        <b>Returned by SADP</b> on {fmtDate(a.decision_on ?? null)}: “{a.sadp_comments}”. Start version {a.version + 1} below to address it.
+      </span>
+    </div>
   );
 }
 
@@ -783,26 +822,52 @@ function Finish({
   const model = useMemo(() => buildDocModel(b), [b]);
   const issues = readinessIssues(b);
   const [working, setWorking] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<null | 'submit' | 'decision' | 'reopen'>(null);
+  const today = new Date().toISOString().slice(0, 10);
+  const [date, setDate] = useState(today);
+  const [decision, setDecision] = useState<'approved' | 'returned'>('approved');
+  const [text, setText] = useState('');
+  const [openDiff, setOpenDiff] = useState<number | null>(null);
 
-  async function doSave() {
-    setWorking('save');
-    const v = await saveAllocation(a.id);
+  const versions = [...b.versions].sort((x, y) => y.version - x.version);
+  const lastSaved = versions.find((v) => v.version < a.version) ?? null; // previous version, for "what changed"
+  const changes = useMemo(() => {
+    if (a.status !== 'draft') {
+      const cur = versions.find((v) => v.version === a.version);
+      const prev = versions.find((v) => v.version === a.version - 1);
+      return cur && prev ? diffBundles(versionBundle(prev), versionBundle(cur)) : null;
+    }
+    return lastSaved ? diffBundles(versionBundle(lastSaved), b) : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [b]);
+
+  function open(d: typeof dialog) {
+    setDate(today);
+    setDecision('approved');
+    setText(d === 'reopen' && a.status === 'returned' ? `SADP returned it: ${a.sadp_comments ?? ''}` : '');
+    setDialog(d);
+  }
+
+  async function run(key: string, fn: () => Promise<unknown>, ok: string) {
+    setWorking(key);
+    const r = await fn();
     setWorking(null);
-    if (v !== null) {
-      toast.ok(`Saved as version ${v}`);
+    if (r !== null && r !== false) {
+      toast.ok(ok);
+      setDialog(null);
       reload();
     }
   }
-  async function doReopen() {
-    if (!confirm(`Reopen for changes? The saved version ${a.version} is kept; edits go into version ${a.version + 1}.`)) return;
-    setWorking('reopen');
-    const v = await reopenAllocation(a.id);
-    setWorking(null);
-    if (v !== null) {
-      toast.ok(`Reopened as version ${v}`);
-      reload();
-    }
-  }
+  const doSave = () => run('save', () => saveAllocation(a.id), `Saved as version ${a.version}`);
+  const doSubmit = () => run('submit', () => submitAllocation(a.id, date), 'Recorded as submitted to SADP');
+  const doDecision = () => {
+    if (decision === 'returned' && !text.trim()) return toast.err('Enter SADP’s comments');
+    return run('decision', () => recordDecision(a.id, decision, date, text.trim()), decision === 'approved' ? 'Recorded: approved by SADP' : 'Recorded: returned by SADP');
+  };
+  const doReopen = () => {
+    if (!text.trim()) return toast.err('Give a reason for the new version');
+    return run('reopen', () => reopenAllocation(a.id, text.trim()), `Version ${a.version + 1} started`);
+  };
   async function doDelete() {
     if (!confirm(`Delete this budget allocation, its quotations and all saved versions? This cannot be undone.`)) return;
     for (const q of b.quotations) if (q.storage_path) await supabase.storage.from('mgp-quotations').remove([q.storage_path]);
@@ -819,6 +884,7 @@ function Finish({
   }
 
   const draftName = (m: DocModel): DocModel => (a.status === 'draft' ? { ...m, fileName: `${m.fileName}_DRAFT` } : m);
+  const spin = (k: string, icon: ReactNode) => (working === k ? <Loader2 size={15} className="animate-spin" /> : icon);
 
   return (
     <div className="space-y-4">
@@ -833,22 +899,47 @@ function Finish({
         </div>
       )}
 
+      {changes && (
+        <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
+          <div className="mb-1 font-medium">
+            What changed since version {a.status === 'draft' ? lastSaved?.version : a.version - 1}
+            {changes.length === 0 && <span className="font-normal text-slate-500"> — nothing yet</span>}
+          </div>
+          <ChangeList changes={changes} />
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center gap-2">
         {editable && (
           <Button onClick={doSave} disabled={issues.length > 0 || working !== null}>
-            {working === 'save' ? <Loader2 size={15} className="animate-spin" /> : <Lock size={15} />} Save allocation
+            {spin('save', <Lock size={15} />)} Save version {a.version}
           </Button>
         )}
         {canEdit && a.status === 'saved' && (
-          <Button variant="secondary" onClick={doReopen} disabled={working !== null}>
-            <Unlock size={15} /> Reopen for changes
+          <Button onClick={() => open('submit')} disabled={working !== null}>
+            <Send size={15} /> Mark as submitted to SADP
+          </Button>
+        )}
+        {canEdit && a.status === 'submitted' && (
+          <Button onClick={() => open('decision')} disabled={working !== null}>
+            <BadgeCheck size={15} /> Record SADP decision
+          </Button>
+        )}
+        {canEdit && a.status === 'returned' && (
+          <Button onClick={() => open('reopen')} disabled={working !== null}>
+            <Unlock size={15} /> Start version {a.version + 1}
+          </Button>
+        )}
+        {canEdit && (a.status === 'saved' || a.status === 'submitted' || a.status === 'approved') && (
+          <Button variant="secondary" onClick={() => open('reopen')} disabled={working !== null}>
+            <Unlock size={15} /> Reopen as version {a.version + 1}
           </Button>
         )}
         <Button variant="secondary" onClick={() => dl('docx', draftName(model))} disabled={working !== null}>
-          {working === 'docx' ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />} Word (.docx)
+          {spin('docx', <Download size={15} />)} Word (.docx)
         </Button>
         <Button variant="secondary" onClick={() => dl('pdf', draftName(model))} disabled={working !== null}>
-          {working === 'pdf' ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />} PDF
+          {spin('pdf', <Download size={15} />)} PDF
         </Button>
         {a.status === 'draft' && <span className="text-xs text-slate-500">Drafts download with “DRAFT” in the file name.</span>}
         {isAdmin && (
@@ -858,35 +949,131 @@ function Finish({
         )}
       </div>
 
-      {b.versions.length > 0 && (
+      {versions.length > 0 && (
         <div>
           <div className="mb-1 flex items-center gap-1.5 text-sm font-medium text-slate-700">
-            <History size={15} /> Saved versions
+            <History size={15} /> Version history
           </div>
           <ul className="divide-y rounded-md border text-sm">
-            {b.versions.map((v) => {
-              const vm = buildDocModel(v.snapshot);
+            {versions.map((v) => {
+              const vb = versionBundle(v);
+              const vm = buildDocModel(vb);
+              const st = STATUS_META[v.status ?? 'saved'];
+              const prev = versions.find((x) => x.version === v.version - 1);
+              const superseded = v.version < a.version;
               return (
-                <li key={v.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
-                  <span className="font-medium">Version {v.version}</span>
-                  <span className="text-slate-500">
-                    saved by {userName(v.saved_by)} · {fmtDate(v.saved_at)}
-                  </span>
-                  <span className="ml-auto flex gap-1">
-                    <Button size="sm" variant="ghost" onClick={() => dl('docx', vm)} disabled={working !== null}>
-                      <Download size={13} /> .docx
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => dl('pdf', vm)} disabled={working !== null}>
-                      <Download size={13} /> PDF
-                    </Button>
-                  </span>
+                <li key={v.id} className="px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">Version {v.version}</span>
+                    <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${st.chip}`}>{st.label}</span>
+                    {superseded && <span className="text-[11px] text-slate-400">superseded by v{a.version}</span>}
+                    <span className="ml-auto flex gap-1">
+                      {prev && (
+                        <Button size="sm" variant="ghost" onClick={() => setOpenDiff(openDiff === v.version ? null : v.version)}>
+                          Changes
+                        </Button>
+                      )}
+                      <Button size="sm" variant="ghost" onClick={() => dl('docx', vm)} disabled={working !== null}>
+                        <Download size={13} /> .docx
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => dl('pdf', vm)} disabled={working !== null}>
+                        <Download size={13} /> PDF
+                      </Button>
+                    </span>
+                  </div>
+                  <div className="mt-0.5 space-y-0.5 text-xs text-slate-500">
+                    <div>
+                      Saved by {userName(v.saved_by)} · {fmtDate(v.saved_at)}
+                      {v.submitted_on && <> · submitted {fmtDate(v.submitted_on)}</>}
+                      {v.decision_on && <> · {v.status === 'approved' ? 'approved' : 'returned'} {fmtDate(v.decision_on)}</>}
+                    </div>
+                    {v.reopen_reason && <div>Started because: “{v.reopen_reason}”</div>}
+                    {v.sadp_comments && <div className={v.status === 'returned' ? 'text-red-700' : ''}>SADP: “{v.sadp_comments}”</div>}
+                  </div>
+                  {openDiff === v.version && prev && (
+                    <div className="mt-2 rounded bg-slate-50 px-2 py-1.5">
+                      <ChangeList changes={diffBundles(versionBundle(prev), vb)} />
+                    </div>
+                  )}
                 </li>
               );
             })}
           </ul>
         </div>
       )}
+
+      <Modal
+        open={dialog !== null}
+        onClose={() => setDialog(null)}
+        title={dialog === 'submit' ? 'Submitted to SADP' : dialog === 'decision' ? 'SADP decision' : `Start version ${a.version + 1}`}
+      >
+        <div className="space-y-3">
+          {dialog === 'decision' && (
+            <div className="flex gap-2">
+              {(['approved', 'returned'] as const).map((d) => (
+                <button
+                  key={d}
+                  onClick={() => setDecision(d)}
+                  className={`flex-1 rounded-md border px-3 py-2 text-sm font-medium ${decision === d ? (d === 'approved' ? 'border-emerald-400 bg-emerald-50 text-emerald-900' : 'border-red-300 bg-red-50 text-red-800') : 'border-slate-200 text-slate-600'}`}
+                >
+                  {d === 'approved' ? 'Approved' : 'Returned with comments'}
+                </button>
+              ))}
+            </div>
+          )}
+          {dialog !== 'reopen' && (
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-slate-600">{dialog === 'submit' ? 'Date submitted' : 'Date of SADP’s decision'}</span>
+              <input type="date" className={inputCls} value={date} max={today} min={dialog === 'decision' ? a.submitted_on ?? undefined : undefined} onChange={(e) => setDate(e.target.value)} />
+            </label>
+          )}
+          {(dialog === 'reopen' || dialog === 'decision') && (
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-slate-600">
+                {dialog === 'reopen' ? 'Reason for the new version (required)' : decision === 'returned' ? 'SADP’s comments (required)' : 'SADP’s comments (optional)'}
+              </span>
+              <textarea
+                rows={3}
+                className={inputCls}
+                value={text}
+                placeholder={dialog === 'reopen' ? 'e.g. SADP query: use a cheaper pellet supplier' : 'What SADP said'}
+                onChange={(e) => setText(e.target.value)}
+              />
+            </label>
+          )}
+          {dialog === 'reopen' && (
+            <p className="text-xs text-slate-500">
+              Version {a.version} stays in the history{a.status === 'approved' ? ' — note it is the SADP-approved version until the new one is approved' : ''}. Your changes go into version {a.version + 1}.
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setDialog(null)}>
+              Cancel
+            </Button>
+            <Button onClick={dialog === 'submit' ? doSubmit : dialog === 'decision' ? doDecision : doReopen} disabled={working !== null}>
+              {working && <Loader2 size={15} className="animate-spin" />}
+              {dialog === 'submit' ? 'Record submission' : dialog === 'decision' ? 'Record decision' : `Start version ${a.version + 1}`}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
+  );
+}
+
+function ChangeList({ changes }: { changes: Change[] }) {
+  if (!changes.length) return <p className="text-xs text-slate-500">No differences.</p>;
+  const sign = { added: '+', removed: '−', changed: '~' } as const;
+  const color = { added: 'text-emerald-700', removed: 'text-red-700', changed: 'text-slate-700' } as const;
+  return (
+    <ul className="space-y-0.5 text-xs">
+      {changes.map((c, i) => (
+        <li key={i} className={`flex gap-1.5 ${color[c.kind]}`}>
+          <span className="w-3 shrink-0 font-bold">{sign[c.kind]}</span>
+          <span>{c.text}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -904,6 +1091,7 @@ function DocPreview({ m }: { m: DocModel }) {
         <div className="mt-2 text-center">
           Milestone <span className={red}>{m.milestone_no}</span> Budget Allocation
         </div>
+        <div className="text-center text-[10px] italic">{m.version_line}</div>
         <div className="mt-2 grid grid-cols-[11rem_1rem_1fr_auto] gap-y-1 px-4">
           <span>DISTRICT</span>
           <span>:</span>

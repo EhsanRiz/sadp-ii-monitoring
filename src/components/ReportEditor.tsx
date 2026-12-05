@@ -23,7 +23,7 @@ import {
   totals, incurredByLine, popFor, txnSection, packDocs, standardCoverHtml, acct, dmy, SECTIONS, SECTION, KINDS, MILESTONE_LABEL,
   type Report, type ReportBundle, type ReportLine, type ReportDoc, type Txn, type TxnKind, type Section as Sec, type VersionRow, type ReportModel, type Milestone,
 } from '../lib/report';
-import { listAllocations, money, type Allocation } from '../lib/budget';
+import { listAllocations, money, STATUS_META, type Allocation } from '../lib/budget';
 import { parseFinances, contractGrandTotal, contractSadp } from '../lib/stage-finances';
 import { formsHtml, downloadPdf, downloadWord, type Attachment } from '../lib/report-docs';
 import { Button, Empty, inputCls, toast } from './ui';
@@ -244,7 +244,7 @@ function DetailsEditor({ b, editable, onSaved, reload }: { b: Bundle; editable: 
         <Link2 size={15} className="text-slate-500" />
         {linked ? (
           <span>
-            Budget items from the <b>{MILESTONE_LABEL[linked.milestone]} budget allocation</b> ({linked.status === 'saved' ? `saved v${linked.version}` : 'draft'}).
+            Budget items from the <b>{MILESTONE_LABEL[linked.milestone]} budget allocation</b> ({STATUS_META[linked.status].label.toLowerCase()} v{linked.version}).
           </span>
         ) : allocs.length ? (
           <span>Not linked to a budget allocation.</span>
