@@ -24,7 +24,7 @@ export interface Allocation {
   beneficiary_rep: string | null;
   sp_rep: string | null;
   pfo_name: string | null;
-  status: 'draft' | 'saved';
+  status: AllocStatus;
   version: number;
   created_by: string | null;
   created_at: string;
@@ -32,7 +32,26 @@ export interface Allocation {
   updated_at: string;
   saved_by: string | null;
   saved_at: string | null;
+  /** 500: SADP approval flow */
+  submitted_on?: string | null;
+  decision_on?: string | null;
+  sadp_comments?: string | null;
+  reopen_reason?: string | null;
+  status_by?: string | null;
+  status_at?: string | null;
 }
+
+export type AllocStatus = 'draft' | 'saved' | 'submitted' | 'approved' | 'returned';
+
+export const STATUS_META: Record<AllocStatus, { label: string; chip: string; hint: string }> = {
+  draft: { label: 'Draft', chip: 'border-amber-300 bg-amber-50 text-amber-800', hint: 'Being prepared' },
+  saved: { label: 'Saved', chip: 'border-brand/30 bg-brand-light text-brand-dark', hint: 'Ready to sign and submit' },
+  submitted: { label: 'Submitted to SADP', chip: 'border-fdblue/40 bg-fdblue-light text-sky-800', hint: 'Waiting for SADP' },
+  approved: { label: 'Approved by SADP', chip: 'border-emerald-300 bg-emerald-100 text-emerald-900', hint: 'Approved' },
+  returned: { label: 'Returned by SADP', chip: 'border-red-200 bg-red-50 text-red-800', hint: 'Needs a new version' },
+};
+
+export const isLocked = (a: Pick<Allocation, 'status'>) => a.status !== 'draft';
 
 export interface BudgetLine {
   id: string;
@@ -94,6 +113,30 @@ export interface VersionRow {
   snapshot: { allocation: Allocation; lines: BudgetLine[]; quotations: Quotation[] };
   saved_by: string | null;
   saved_at: string;
+  status?: Exclude<AllocStatus, 'draft'>;
+  submitted_on?: string | null;
+  decision_on?: string | null;
+  sadp_comments?: string | null;
+  reopen_reason?: string | null;
+  status_by?: string | null;
+  status_at?: string | null;
+}
+
+/** The snapshot of a version, with its status/dates folded into the allocation. */
+export function versionBundle(v: VersionRow): AllocationBundle {
+  return {
+    allocation: {
+      ...v.snapshot.allocation,
+      status: v.status ?? 'saved',
+      saved_at: v.saved_at,
+      submitted_on: v.submitted_on ?? null,
+      decision_on: v.decision_on ?? null,
+      sadp_comments: v.sadp_comments ?? null,
+      reopen_reason: v.reopen_reason ?? v.snapshot.allocation.reopen_reason ?? null,
+    },
+    lines: v.snapshot.lines,
+    quotations: v.snapshot.quotations,
+  };
 }
 
 export interface AllocationBundle {
@@ -235,8 +278,17 @@ export interface DocModel {
   beneficiary_rep: string;
   sp_rep: string;
   pfo: string;
+  /** Printed under the title, e.g. "Version 2 · 05 December 2026". */
+  version_line: string;
   lines: DocLine[];
   fileName: string;
+}
+
+const longDate = (d: Date) => d.toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric' });
+
+export function versionLine(a: Allocation): string {
+  if (a.status === 'draft') return `Version ${a.version} (DRAFT) · ${longDate(new Date())}`;
+  return `Version ${a.version} · ${longDate(new Date(a.saved_at ?? a.updated_at))}`;
 }
 
 export function buildDocModel({ allocation: a, lines, quotations }: AllocationBundle): DocModel {
@@ -268,6 +320,7 @@ export function buildDocModel({ allocation: a, lines, quotations }: AllocationBu
     beneficiary_rep: a.beneficiary_rep ?? '',
     sp_rep: a.sp_rep ?? '',
     pfo: a.pfo_name ?? '',
+    version_line: versionLine(a),
     lines: docLines,
     fileName: `${slug}_MILESTONE_${ms}_BUDGET_ALLOCATION_v${a.version}`,
   };
@@ -413,8 +466,86 @@ export async function saveAllocation(id: string): Promise<number | null> {
   return run(supabase.rpc('mgp_budget_save', { p_allocation_id: id })) as Promise<number | null>;
 }
 
-export async function reopenAllocation(id: string): Promise<number | null> {
-  return run(supabase.rpc('mgp_budget_reopen', { p_allocation_id: id })) as Promise<number | null>;
+export async function reopenAllocation(id: string, reason: string): Promise<number | null> {
+  return run(supabase.rpc('mgp_budget_reopen', { p_allocation_id: id, p_reason: reason })) as Promise<number | null>;
+}
+
+/** For RPCs that return nothing: true when there was no error. */
+async function runVoid(p: PromiseLike<{ error: unknown }>): Promise<boolean> {
+  const { error } = await p;
+  if (error) {
+    toast.err(errMsg(error));
+    return false;
+  }
+  return true;
+}
+
+export async function submitAllocation(id: string, date: string): Promise<boolean> {
+  return runVoid(supabase.rpc('mgp_budget_submit', { p_allocation_id: id, p_date: date }));
+}
+
+export async function recordDecision(id: string, decision: 'approved' | 'returned', date: string, comments: string): Promise<boolean> {
+  return runVoid(supabase.rpc('mgp_budget_decision', { p_allocation_id: id, p_decision: decision, p_date: date, p_comments: comments || null }));
+}
+
+// ---------------------------------------------------------------------------
+// What changed between two versions
+// ---------------------------------------------------------------------------
+
+export interface Change {
+  kind: 'added' | 'removed' | 'changed';
+  text: string;
+}
+
+export function diffBundles(prev: AllocationBundle, next: AllocationBundle): Change[] {
+  const out: Change[] = [];
+  const name = (l: BudgetLine) => l.item.replace(/\s*\n\s*/g, ' ').trim() || '(unnamed item)';
+  const m = (v: unknown) => (num(v) === null ? '—' : money(num(v)));
+  const pa = prev.allocation;
+  const na = next.allocation;
+  if (num(pa.milestone_amount_lsl) !== num(na.milestone_amount_lsl))
+    out.push({ kind: 'changed', text: `Milestone amount ${m(pa.milestone_amount_lsl)} → ${m(na.milestone_amount_lsl)}` });
+  if (pa.milestone !== na.milestone) out.push({ kind: 'changed', text: `Milestone ${MILESTONE_LABEL[pa.milestone]} → ${MILESTONE_LABEL[na.milestone]}` });
+  for (const [k, label] of [
+    ['beneficiary_rep', 'Beneficiary representative'],
+    ['sp_rep', 'Service provider representative'],
+    ['pfo_name', 'PFO'],
+  ] as const) {
+    if ((pa[k] ?? '') !== (na[k] ?? '')) out.push({ kind: 'changed', text: `${label}: “${pa[k] ?? '—'}” → “${na[k] ?? '—'}”` });
+  }
+
+  const prevById = new Map(prev.lines.map((l) => [l.id, l]));
+  const nextById = new Map(next.lines.map((l) => [l.id, l]));
+  const supplierOf = (l: BudgetLine, b: AllocationBundle) => {
+    const p = proposedQuote(l, b.quotations);
+    return p ? `${quoteLabel(p)} (${m(p.amount_lsl)})` : 'none';
+  };
+  for (const l of [...next.lines].sort((x, y) => x.position - y.position)) {
+    const o = prevById.get(l.id);
+    if (!o) {
+      out.push({ kind: 'added', text: `Item added: ${name(l)} — budgeted ${m(l.budgeted_lsl)}, supplier ${supplierOf(l, next)}` });
+      continue;
+    }
+    const c: string[] = [];
+    if (name(o) !== name(l)) c.push(`renamed from “${name(o)}”`);
+    if (num(o.budgeted_lsl) !== num(l.budgeted_lsl)) c.push(`budgeted ${m(o.budgeted_lsl)} → ${m(l.budgeted_lsl)}`);
+    if (num(o.available_lsl) !== num(l.available_lsl)) c.push(`available ${m(o.available_lsl)} → ${m(l.available_lsl)}`);
+    if ((o.category ?? null) !== (l.category ?? null) && o.category !== undefined) c.push(`category ${o.category ? CATEGORY_LABEL[o.category] : '—'} → ${l.category ? CATEGORY_LABEL[l.category] : '—'}`);
+    if (num(o.quantity) !== num(l.quantity) && o.quantity !== undefined) c.push(`quantity ${o.quantity ?? '—'} → ${l.quantity ?? '—'}`);
+    const so = supplierOf(o, prev);
+    const sn = supplierOf(l, next);
+    if (so !== sn) c.push(`proposed supplier ${so} → ${sn}`);
+    if ((o.comments ?? '') !== (l.comments ?? '')) c.push('comments updated');
+    const qo = new Set(quotesForLine(o, prev.quotations).map((q) => q.id));
+    const qn = quotesForLine(l, next.quotations);
+    const newQ = qn.filter((q) => !qo.has(q.id));
+    const goneQ = quotesForLine(o, prev.quotations).filter((q) => !qn.some((x) => x.id === q.id));
+    if (newQ.length) c.push(`new quote${newQ.length > 1 ? 's' : ''}: ${newQ.map((q) => `${quoteLabel(q)} ${m(q.amount_lsl)}`).join(', ')}`);
+    if (goneQ.length) c.push(`quote${goneQ.length > 1 ? 's' : ''} removed: ${goneQ.map(quoteLabel).join(', ')}`);
+    if (c.length) out.push({ kind: 'changed', text: `${name(l)}: ${c.join('; ')}` });
+  }
+  for (const o of prev.lines) if (!nextById.has(o.id)) out.push({ kind: 'removed', text: `Item removed: ${name(o)} (budgeted ${m(o.budgeted_lsl)})` });
+  return out;
 }
 
 /** Things that should be fixed before saving. Empty = ready. */

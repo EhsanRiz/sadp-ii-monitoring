@@ -8,7 +8,7 @@
  */
 import { supabase } from './supabase';
 import type { Item } from './data';
-import { quotesForLine, type Allocation, type BudgetLine, type Category, type Milestone, type Quotation, type VersionRow } from './budget';
+import { quotesForLine, STATUS_META, type Allocation, type BudgetLine, type Category, type Milestone, type Quotation, type VersionRow } from './budget';
 
 export interface Supplier {
   id: string;
@@ -23,7 +23,7 @@ export interface PurchaseData {
   allocations: Allocation[];
   lines: BudgetLine[];
   quotations: Quotation[];
-  versions: Pick<VersionRow, 'allocation_id' | 'version' | 'snapshot' | 'saved_at'>[];
+  versions: Pick<VersionRow, 'allocation_id' | 'version' | 'snapshot' | 'saved_at' | 'status'>[];
   suppliers: Supplier[];
 }
 
@@ -53,7 +53,7 @@ export async function loadPurchaseData(): Promise<PurchaseData> {
     supabase.from('mgp_budget_allocations').select('*'),
     supabase.from('mgp_budget_lines').select('*'),
     supabase.from('mgp_quotations').select('*'),
-    supabase.from('mgp_budget_versions').select('allocation_id, version, snapshot, saved_at'),
+    supabase.from('mgp_budget_versions').select('allocation_id, version, snapshot, saved_at, status'),
     supabase.from('mgp_suppliers').select('id, name, key, aliases, phone, notes').order('name'),
   ]);
   const err = [a, l, q, v, s].find((r) => r.error)?.error;
@@ -70,7 +70,15 @@ export async function loadPurchaseData(): Promise<PurchaseData> {
 const known = (name: string | undefined) => (name && name !== '(unknown enterprise)' ? name : undefined);
 const n = (v: unknown): number | null => (v === null || v === undefined || v === '' ? null : Number(v));
 
-export function buildPurchaseRows(d: PurchaseData, items: Item[], includeDrafts: boolean): PurchaseRow[] {
+/**
+ * Which record counts:
+ *  - 'approved'  only SADP-approved versions
+ *  - 'official'  the approved version, else the latest saved/submitted one (not a returned one)
+ *  - 'drafts'    every allocation's current working copy
+ */
+export type PurchaseMode = 'approved' | 'official' | 'drafts';
+
+export function buildPurchaseRows(d: PurchaseData, items: Item[], mode: PurchaseMode): PurchaseRow[] {
   const itemByTracking = new Map(items.map((i) => [i.id, i]));
   const supplierName = new Map(d.suppliers.map((s) => [s.id, s.name]));
   const liveLine = new Map(d.lines.map((l) => [l.id, l]));
@@ -82,19 +90,32 @@ export function buildPurchaseRows(d: PurchaseData, items: Item[], includeDrafts:
     let quotes: Quotation[];
     let statusLabel: string;
     let saved: boolean;
-    if (includeDrafts || a.status === 'saved') {
+    if (mode === 'drafts') {
       lines = d.lines.filter((l) => l.allocation_id === a.id);
       quotes = d.quotations.filter((q) => q.allocation_id === a.id);
-      saved = a.status === 'saved';
-      statusLabel = saved ? `Saved v${a.version}` : `Draft v${a.version}`;
+      saved = a.status !== 'draft';
+      statusLabel = `${STATUS_META[a.status].label} v${a.version}`;
     } else {
-      const last = d.versions.filter((v) => v.allocation_id === a.id).sort((x, y) => y.version - x.version)[0];
-      if (!last) continue; // never saved
-      // Older snapshots pre-date categories / the supplier register: fill from the live rows.
-      lines = last.snapshot.lines.map((l) => ({ ...l, category: l.category ?? liveLine.get(l.id)?.category ?? null }));
-      quotes = last.snapshot.quotations.map((q) => ({ ...q, supplier_id: q.supplier_id ?? liveQuote.get(q.id)?.supplier_id ?? null }));
+      const vs = d.versions.filter((v) => v.allocation_id === a.id).sort((x, y) => y.version - x.version);
+      const pick =
+        vs.find((v) => v.status === 'approved') ?? (mode === 'official' ? vs.find((v) => (v.status ?? 'saved') !== 'returned') : undefined);
+      if (!pick) continue;
+      // Older snapshots pre-date categories / quantities / the supplier register: fill from the live rows.
+      lines = pick.snapshot.lines.map((l) => {
+        const live = liveLine.get(l.id);
+        return {
+          ...l,
+          category: l.category ?? live?.category ?? null,
+          quantity: l.quantity === undefined ? live?.quantity ?? null : l.quantity,
+          unit: l.unit === undefined ? live?.unit ?? null : l.unit,
+        };
+      });
+      quotes = pick.snapshot.quotations.map((q) => ({ ...q, supplier_id: q.supplier_id ?? liveQuote.get(q.id)?.supplier_id ?? null }));
       saved = true;
-      statusLabel = `Saved v${last.version} (v${a.version} in progress)`;
+      const st = pick.status ?? 'saved';
+      statusLabel =
+        st === 'approved' ? `Approved v${pick.version}` : st === 'submitted' ? `Submitted v${pick.version} — awaiting SADP` : `Saved v${pick.version} — not yet submitted`;
+      if (a.version > pick.version) statusLabel += ` (v${a.version} in progress)`;
     }
     const it = itemByTracking.get(a.tracking_id);
     for (const l of [...lines].sort((x, y) => x.position - y.position)) {

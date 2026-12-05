@@ -11,7 +11,7 @@ source file. The data rows of the table collapse to one looping row
 ({#lines} … {/lines}) that docxtemplater repeats once per budget item.
 
 Tags filled by src/lib/budget-docs.ts:
-  round, milestone_no, district, beneficiary, project_number, milestone_amount,
+  round, milestone_no, version_line, district, beneficiary, project_number, milestone_amount,
   beneficiary_rep, sp_rep, pfo, and per line: item, budgeted, quoted_amounts,
   quoted_suppliers, proposed, variance, comments.
 """
@@ -84,6 +84,26 @@ def main(src, dst):
     p = para_starting('Milestone')
     rs = runs(p)
     set_run_text(rs[find_run(p, '2')], '{milestone_no}')
+
+    # Version + date line under the title ("Version 2 · 05 December 2026"),
+    # styled like the title's first (black) run, a little smaller.
+    import copy
+    vp = copy.deepcopy(p)
+    vruns = runs(vp)
+    set_run_text(vruns[0], '{version_line}')
+    for r in vruns[1:]:
+        r.getparent().remove(r)
+    rpr = vruns[0].find('w:rPr', NS)
+    if rpr is None:
+        rpr = etree.SubElement(vruns[0], q('rPr'))
+        vruns[0].insert(0, rpr)
+    for tag in ('sz', 'szCs'):
+        for el in rpr.findall('w:' + tag, NS):
+            rpr.remove(el)
+        el = etree.SubElement(rpr, q(tag))
+        el.set(q('val'), '18')  # 9 pt
+    i_ = etree.SubElement(rpr, q('i'))
+    p.addnext(vp)
 
     p = para_starting('DISTRICT')
     rs = runs(p)

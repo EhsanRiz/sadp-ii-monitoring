@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, Lock, FileSpreadsheet, Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useData, fmtDateTime } from '../lib/data';
-import { listAllocations, createAllocation, cleanupOrphanFiles, MILESTONE_LABEL, DEFAULT_PFO, money, parseMoney, type Allocation, type Milestone } from '../lib/budget';
+import { listAllocations, createAllocation, cleanupOrphanFiles, STATUS_META, MILESTONE_LABEL, DEFAULT_PFO, money, parseMoney, type Allocation, type Milestone } from '../lib/budget';
 import { BudgetEditor } from './BudgetEditor';
 import { Button, Empty, Modal, inputCls, toast } from './ui';
 import { matches } from './Filters';
@@ -186,13 +186,9 @@ export function BudgetView() {
                   <td className="px-3 py-2.5">{MILESTONE_LABEL[r.milestone]}</td>
                   <td className="hidden px-3 py-2.5 tabular-nums sm:table-cell">{r.milestone_amount_lsl === null ? '—' : money(Number(r.milestone_amount_lsl))}</td>
                   <td className="px-3 py-2.5">
-                    {r.status === 'saved' ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-brand-light px-2 py-0.5 text-xs font-medium text-brand-dark">
-                        <Lock size={11} /> Saved v{r.version}
-                      </span>
-                    ) : (
-                      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">Draft v{r.version}</span>
-                    )}
+                    <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium ${STATUS_META[r.status].chip}`}>
+                      {r.status !== 'draft' && <Lock size={11} />} {STATUS_META[r.status].label} v{r.version}
+                    </span>
                   </td>
                   <td className="hidden px-3 py-2.5 text-xs text-slate-500 md:table-cell">
                     {userName(r.updated_by)} · {fmtDateTime(r.updated_at)}
@@ -297,7 +293,7 @@ function NewAllocation({ open, onClose, existing, onCreated }: { open: boolean; 
         </div>
         {dup && (
           <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">
-            {item?.name} already has a {MILESTONE_LABEL[milestone]} allocation ({dup.status === 'saved' ? `saved v${dup.version}` : 'draft'}). Continue to open it.
+            {item?.name} already has a {MILESTONE_LABEL[milestone]} allocation ({STATUS_META[dup.status].label.toLowerCase()} v{dup.version}). Continue to open it.
           </p>
         )}
         <div className="flex justify-end gap-2 pt-1">
