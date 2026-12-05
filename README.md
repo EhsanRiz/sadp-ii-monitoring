@@ -15,6 +15,7 @@ project (see `supabase/`) and is otherwise self-contained.
 - **Enterprises** — filterable list (approval stage + milestone), CSV export.
 - **Actions** — SADP queries + action items by person / due date.
 - **Budgets** — Milestone Budget Allocations (see below).
+- **Reports** — Milestone (M1/M2) financial reports from bank statements (see below).
 - **Activity** — who moved which enterprise, when.
 - **Bulk add** — place enterprises from the 4D enterprise list (admins can add missing ones).
 - **Users** — admins add people (name, phone), issue PINs.
@@ -66,7 +67,7 @@ in the same A4-landscape layout for printing and signatures.
    version, and every version (status, dates, SADP comments, reason) stays in
    the history and can be downloaded again. The form prints
    "Version N · <date saved>" under the title (drafts: "(DRAFT)" + today).
-   Migration `500_mgp_budget_versions_flow.sql`; RPCs `mgp_budget_save`,
+   Migration `510_mgp_budget_versions_flow.sql`; RPCs `mgp_budget_save`,
    `mgp_budget_submit`, `mgp_budget_decision`, `mgp_budget_reopen(id, reason)`.
 
 Tables: `mgp_budget_allocations`, `mgp_budget_lines`, `mgp_quotations`,
@@ -97,6 +98,58 @@ What each enterprise is buying, from whom, for how much — for internal monitor
 - Admins can **clean up unused files** left in the quotations bucket.
 
 Migration `490_mgp_purchases.sql`.
+
+## Milestone reports (`#reports`)
+
+Builds the financial part of an enterprise's milestone report: the **Cashbook**,
+the **Financial Report** (the "Format for Financial Reports" with its source-of-funds
+split) and the **Reconciliation of Grant Bank Statement**. The cover page and
+executive summary are pasted in and printed with them. Anyone who can edit the
+tracker can upload and edit.
+
+1. **New report**: pick the enterprise and milestone. The details are filled in
+   from the enterprise, and the approved budget items are copied from its budget
+   allocation if there is one. Otherwise, type them in.
+2. **Cover page & executive summary**: paste from Word or Google Docs. Paragraphs,
+   headings, lists, tables and bold/italic text are kept. *Use the standard
+   Project Summary Form* fills in a ready-made cover table.
+3. **Documents**: upload bank statements, proofs of payment and their audit
+   trails as PDFs or photos. One file may hold several. The
+   `mgp-extract-report-doc` edge function reads each one with Claude: every
+   statement row, opening/closing balances and each payment with its payee and
+   reference. It checks that each statement adds up. *Update cashbook* turns
+   statement rows into cashbook entries (statements that overlap are de-duplicated)
+   and matches each payment to its proof of payment by amount and date.
+4. **Cashbook entries**: each row is a contribution, an SADP deposit, a payment,
+   a bank charge or interest, or is left out. Every payment needs a budget item;
+   the supplier and description come from the proof of payment. The cashbook
+   heading can be overridden per row (e.g. labour paid from a structure item).
+   Rows can also be added by hand.
+5. **Check & download**: preview the three forms. Blocking problems are listed
+   (unclassified rows, payments without an item, cashbook ≠ bank balance); warnings
+   do not stop saving. **Save** locks the report and stores a snapshot in
+   `mgp_report_versions`; **Reopen** starts the next version, as with budgets.
+   Downloads:
+   - the full PDF pack: cover, summary, cashbook, financial report and
+     reconciliation, then the uploaded proofs of payment and statements;
+   - the forms alone;
+   - a Word (.doc) copy for editing.
+
+How the figures are worked out:
+- Bank charges are shown net of fee refunds.
+- Difference = planned − incurred.
+- The reallocation row splits the total as follows:
+  - IFAD = SADP received × 20/80;
+  - IDA = SADP received × 60/80;
+  - the beneficiary's share is the rest.
+- Reconciliation: (contributions + SADP) − eligible expenditure, compared with
+  the bank balance. Opening balance, own deposits, interest and bank charges
+  explain the difference.
+
+Tables: `mgp_reports`, `mgp_report_lines`, `mgp_report_docs`, `mgp_report_txns` and
+`mgp_report_versions`. Files are kept in the private `mgp-reports` bucket
+(migration `500_mgp_milestone_reports.sql`). The edge function uses the same
+`ANTHROPIC_API_KEY` secret.
 
 ## Install as an app (PWA)
 
