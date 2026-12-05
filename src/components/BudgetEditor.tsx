@@ -140,7 +140,7 @@ function StatusBadge({ a, userName }: { a: Allocation; userName: (id: string | n
   );
 }
 
-function Section({ n, title, hint, children }: { n: number; title: string; hint?: string; children: ReactNode }) {
+export function Section({ n, title, hint, children }: { n: number; title: string; hint?: string; children: ReactNode }) {
   return (
     <section className="rounded-xl border bg-white p-4 shadow-sm">
       <div className="mb-3 flex items-baseline gap-2">
@@ -157,7 +157,7 @@ function Section({ n, title, hint, children }: { n: number; title: string; hint?
 
 /** Text input that commits on blur / Enter when the value changed.
  *  Money fields show "M16,829.42" at rest and group thousands while typing. */
-function Field({
+export function Field({
   value, onCommit, disabled, placeholder, multiline, className = '', money: isMoney,
 }: {
   value: string | number | null;
@@ -214,7 +214,7 @@ function Field({
   );
 }
 
-function Label({ children, label }: { children: ReactNode; label: string }) {
+export function Label({ children, label }: { children: ReactNode; label: string }) {
   return (
     <label className="block">
       <span className="mb-1 block text-xs font-medium text-slate-600">{label}</span>
@@ -223,7 +223,7 @@ function Label({ children, label }: { children: ReactNode; label: string }) {
   );
 }
 
-const moneyPatch = (s: string) => {
+export const moneyPatch = (s: string) => {
   const n = parseMoney(s);
   if (s.trim() && n === null) {
     toast.err(`“${s}” is not an amount`);
