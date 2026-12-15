@@ -342,7 +342,12 @@ function DocsEditor({ b, editable, onDoc, reload }: { b: Bundle; editable: boole
         onDoc(d);
       } else setBusy((n) => n - 1);
     }
-    const queue = [...uploaded];
+    await readAll(uploaded);
+  }
+
+  /** Read documents two at a time, then update the cashbook. */
+  async function readAll(docs: ReportDoc[]) {
+    const queue = [...docs];
     let ok = 0;
     const worker = async () => {
       for (let d = queue.shift(); d; d = queue.shift()) {
@@ -358,6 +363,13 @@ function DocsEditor({ b, editable, onDoc, reload }: { b: Bundle; editable: boole
     await Promise.all([worker(), worker()]);
     const n = await sync();
     if (ok) toast.ok(`${ok} document${ok > 1 ? 's' : ''} read${n ? ' — cashbook updated, please check it' : ''}`);
+    else reload();
+  }
+
+  const failed = b.docs.filter((d) => d.extraction_status === 'failed');
+  async function retryFailed() {
+    setBusy((n) => n + failed.length);
+    await readAll(failed);
   }
 
   async function rematch() {
@@ -410,6 +422,11 @@ function DocsEditor({ b, editable, onDoc, reload }: { b: Bundle; editable: boole
           <span>
             {sorted.length} file{sorted.length > 1 ? 's' : ''} · {stmts} statement{stmts === 1 ? '' : 's'} · {pops} payment{pops === 1 ? '' : 's'} with proof
           </span>
+          {editable && failed.length > 0 && (
+            <Button size="sm" variant="secondary" onClick={retryFailed} disabled={busy > 0} title="Try reading every file marked “Not read” again">
+              <RefreshCw size={13} /> Read {failed.length} failed file{failed.length > 1 ? 's' : ''} again
+            </Button>
+          )}
           {editable && (
             <Button size="sm" variant="ghost" onClick={rematch} disabled={syncing || busy > 0} title="Add any statement rows not yet in the cashbook and match proofs of payment again">
               {syncing ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} Update cashbook from documents
