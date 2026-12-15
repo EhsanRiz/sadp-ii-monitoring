@@ -390,6 +390,38 @@ export function planSync(b: ReportBundle): SyncPlan {
   return plan;
 }
 
+/** True when the documents hold something the cashbook/report doesn't have yet. */
+export function syncPending(b: ReportBundle): boolean {
+  if (b.report.status !== 'draft') return false;
+  const plan = planSync(b);
+  return plan.inserts.length > 0 || plan.updates.length > 0 || Object.keys(plan.report).length > 0;
+}
+
+// One sync at a time per report: two overlapping syncs would both see the same
+// "new" statement rows and insert them twice.
+const syncChains = new Map<string, Promise<number>>();
+
+/**
+ * Bring the cashbook up to date with the report's documents: reads the report
+ * fresh, adds statement rows not yet in the cashbook, matches proofs of payment
+ * and fills period/balances. Safe to call often; errors are shown, not thrown.
+ */
+export function syncReport(reportId: string): Promise<number> {
+  const prev = syncChains.get(reportId) ?? Promise.resolve(0);
+  const next = prev
+    .catch(() => 0)
+    .then(async () => {
+      try {
+        return await applySync(await loadBundle(reportId));
+      } catch (e) {
+        toast.err(`Could not update the cashbook: ${errMsg(e)}`);
+        return 0;
+      }
+    });
+  syncChains.set(reportId, next);
+  return next;
+}
+
 export async function applySync(b: ReportBundle): Promise<number> {
   const plan = planSync(b);
   let changed = 0;
