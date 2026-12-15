@@ -102,7 +102,13 @@ export async function pdfBlob(m: DocModel): Promise<Blob> {
   pdf.text(m.milestone_no, x + pdf.getTextWidth(ms1), y);
   pdf.setTextColor(0, 0, 0);
   pdf.text(ms2, x + pdf.getTextWidth(ms1) + pdf.getTextWidth(m.milestone_no), y);
-  y += 7;
+  y += 4.5;
+  pdf.setFont('times', 'bolditalic');
+  pdf.setFontSize(8.5);
+  pdf.text(m.version_line, pageW / 2, y, { align: 'center' });
+  pdf.setFont('times', 'bold');
+  pdf.setFontSize(10);
+  y += 6;
 
   const lx = 25.4;
   const colon = lx + 50;

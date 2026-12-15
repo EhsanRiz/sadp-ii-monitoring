@@ -59,9 +59,16 @@ in the same A4-landscape layout for printing and signatures.
 4. **Allocation** — choose the proposed supplier per item; *Fill in draft*
    picks the cheapest and drafts comments. Variance = available (or budgeted)
    − proposed; 0 prints as NIL.
-5. **Save** — any editor (member/admin) can save. Saving locks the allocation
-   and stores a snapshot in `mgp_budget_versions`; **Reopen** unlocks it as the
-   next version. Every saved version can be downloaded again.
+5. **Save → Submit → SADP decision.** Saving locks the allocation as version N
+   (snapshot in `mgp_budget_versions`). Then record the date it was **submitted
+   to SADP**, and SADP's **decision** (approved, or returned with comments). A
+   returned — or any locked — allocation is **reopened as version N+1 with a
+   required reason**; the editor shows *what changed* since the previous
+   version, and every version (status, dates, SADP comments, reason) stays in
+   the history and can be downloaded again. The form prints
+   "Version N · <date saved>" under the title (drafts: "(DRAFT)" + today).
+   Migration `510_mgp_budget_versions_flow.sql`; RPCs `mgp_budget_save`,
+   `mgp_budget_submit`, `mgp_budget_decision`, `mgp_budget_reopen(id, reason)`.
 
 Tables: `mgp_budget_allocations`, `mgp_budget_lines`, `mgp_quotations`,
 `mgp_budget_versions`; files in the private `mgp-quotations` bucket
@@ -84,9 +91,10 @@ What each enterprise is buying, from whom, for how much — for internal monitor
   normalised name; other spellings are kept as aliases. Admins merge likely
   duplicates on the Suppliers tab (`mgp_supplier_merge`).
 - **Purchases** groups items by enterprise, category, supplier or district, with
-  spend-by-category, single-quote flags and CSV export. *Saved only* counts the
-  signed record (for a reopened allocation, its last saved version); *Include
-  drafts* uses current working copies.
+  spend-by-category, single-quote flags and CSV export. Which version counts:
+  *SADP-approved* (approved versions only), *Saved & approved* (the approved
+  version, else the latest saved/submitted one — never a returned one), or
+  *Include drafts* (current working copies).
 - Admins can **clean up unused files** left in the quotations bucket.
 
 Migration `490_mgp_purchases.sql`.

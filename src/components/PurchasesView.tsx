@@ -6,7 +6,7 @@ import { useMemo, useState } from 'react';
 import { Download, AlertTriangle } from 'lucide-react';
 import { useData } from '../lib/data';
 import { CATEGORIES, CATEGORY_LABEL, money, type Category, type Milestone } from '../lib/budget';
-import { buildPurchaseRows, toCsv, type PurchaseData, type PurchaseRow } from '../lib/purchases';
+import { buildPurchaseRows, toCsv, type PurchaseData, type PurchaseMode, type PurchaseRow } from '../lib/purchases';
 import { Button, Empty, inputCls, selectCls } from './ui';
 import { matches } from './Filters';
 
@@ -16,13 +16,14 @@ const catColor = (c: Category | null) => CATEGORIES.find((x) => x.key === c)?.co
 
 export function PurchasesView({ data, onOpen }: { data: PurchaseData; onOpen: (allocationId: string) => void }) {
   const { items } = useData();
-  const [drafts, setDrafts] = useState(false);
+  const [mode, setMode] = useState<PurchaseMode>('official');
+  const drafts = mode === 'drafts';
   const [groupBy, setGroupBy] = useState<GroupBy>('enterprise');
   const [category, setCategory] = useState<Category | ''>('');
   const [milestone, setMilestone] = useState<Milestone | ''>('');
   const [search, setSearch] = useState('');
 
-  const all = useMemo(() => buildPurchaseRows(data, items, drafts), [data, items, drafts]);
+  const all = useMemo(() => buildPurchaseRows(data, items, mode), [data, items, mode]);
   const rows = all.filter(
     (r) =>
       (!category || r.category === category) &&
@@ -51,26 +52,29 @@ export function PurchasesView({ data, onOpen }: { data: PurchaseData; onOpen: (a
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `MGP_purchases_${drafts ? 'incl_drafts' : 'saved'}_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `MGP_purchases_${mode}_${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
   const enterprises = new Set(rows.map((r) => r.allocationId)).size;
   const suppliers = new Set(rows.filter((r) => r.supplier !== '—').map((r) => r.supplierId ?? r.supplier)).size;
-  const savedCount = new Set(all.filter((r) => r.saved).map((r) => r.allocationId)).size;
-  const draftOnly = data.allocations.filter((a) => a.status === 'draft' && !data.versions.some((v) => v.allocation_id === a.id)).length;
+  const counted = new Set(all.map((r) => r.allocationId)).size;
+  const skipped = data.allocations.length - counted;
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex rounded-md border border-slate-300 bg-white p-0.5 text-sm">
-          {[
-            [false, 'Saved only'],
-            [true, 'Include drafts'],
-          ].map(([v, l]) => (
-            <button key={String(v)} onClick={() => setDrafts(v as boolean)} className={`rounded px-3 py-1 ${drafts === v ? 'bg-brand text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
-              {l as string}
+          {(
+            [
+              ['approved', 'SADP-approved', 'Only versions SADP has approved'],
+              ['official', 'Saved & approved', 'The approved version, or else the latest saved / submitted one'],
+              ['drafts', 'Include drafts', 'Every allocation as it stands now, drafts included'],
+            ] as [PurchaseMode, string, string][]
+          ).map(([v, l, t]) => (
+            <button key={v} title={t} onClick={() => setMode(v)} className={`rounded px-3 py-1 ${mode === v ? 'bg-brand text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
+              {l}
             </button>
           ))}
         </div>
@@ -100,14 +104,15 @@ export function PurchasesView({ data, onOpen }: { data: PurchaseData; onOpen: (a
         </Button>
       </div>
 
-      {!drafts && draftOnly > 0 && (
+      {!drafts && skipped > 0 && (
         <p className="text-xs text-slate-500">
-          Showing saved allocations ({savedCount}). {draftOnly} allocation{draftOnly > 1 ? 's are' : ' is'} still a first draft — switch to “Include drafts” to see {draftOnly > 1 ? 'them' : 'it'}.
+          Counting {counted} allocation{counted === 1 ? '' : 's'}. {skipped} {skipped === 1 ? 'is' : 'are'} not {mode === 'approved' ? 'SADP-approved' : 'saved'} yet — choose “
+          {mode === 'approved' ? 'Saved & approved' : 'Include drafts'}” to include {skipped === 1 ? 'it' : 'them'}.
         </p>
       )}
 
       {rows.length === 0 ? (
-        <Empty>{all.length ? 'Nothing matches these filters.' : drafts ? 'No budget items yet.' : 'No saved budget allocations yet. Switch to “Include drafts” to see work in progress.'}</Empty>
+        <Empty>{all.length ? 'Nothing matches these filters.' : drafts ? 'No budget items yet.' : mode === 'approved' ? 'No SADP-approved allocations yet.' : 'No saved budget allocations yet. Switch to “Include drafts” to see work in progress.'}</Empty>
       ) : (
         <>
           <div className="grid gap-3 sm:grid-cols-4">

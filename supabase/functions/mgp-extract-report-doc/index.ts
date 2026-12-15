@@ -40,7 +40,11 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
+// Structured outputs allow at most 16 nullable (union-typed) fields per schema.
+// Only numbers where 0 would be wrong stay nullable; text and dates use "" for
+// "not shown" (turned back into null below).
 const n = (type: string, description?: string) => ({ type: [type, 'null'], ...(description ? { description } : {}) });
+const str = (description?: string) => ({ type: 'string', description: (description ? description + '. ' : '') + 'Empty string if not shown' });
 
 const KINDS = ['contribution', 'sadp', 'payment', 'bank_charge', 'interest', 'other_in', 'other_out'];
 
@@ -57,11 +61,11 @@ const SCHEMA = {
         additionalProperties: false,
         required: ['bank_name', 'statement_no', 'account_no', 'period_from', 'period_to', 'opening_balance', 'closing_balance', 'transactions'],
         properties: {
-          bank_name: n('string', 'e.g. FNB LESOTHO, STANDARD LESOTHO BANK'),
-          statement_no: n('string'),
-          account_no: n('string'),
-          period_from: n('string', 'YYYY-MM-DD'),
-          period_to: n('string', 'YYYY-MM-DD'),
+          bank_name: str('e.g. FNB LESOTHO, STANDARD LESOTHO BANK'),
+          statement_no: str(),
+          account_no: str(),
+          period_from: str('YYYY-MM-DD'),
+          period_to: str('YYYY-MM-DD'),
           opening_balance: n('number', 'Negative if overdrawn (Dr)'),
           closing_balance: n('number', 'Negative if overdrawn (Dr)'),
           transactions: {
@@ -71,9 +75,9 @@ const SCHEMA = {
               additionalProperties: false,
               required: ['date', 'description', 'reference', 'amount', 'direction', 'balance', 'kind', 'item_index'],
               properties: {
-                date: n('string', 'YYYY-MM-DD (use the statement period to get the year)'),
+                date: str('YYYY-MM-DD (use the statement period to get the year)'),
                 description: { type: 'string' },
-                reference: n('string', 'Text in the reference column, if any'),
+                reference: str('Text in the reference column'),
                 amount: { type: 'number', description: 'Always positive' },
                 direction: { type: 'string', enum: ['credit', 'debit'] },
                 balance: n('number'),
@@ -93,15 +97,15 @@ const SCHEMA = {
         additionalProperties: false,
         required: ['date', 'amount', 'payee', 'payee_bank', 'payee_account', 'reference', 'payment_name', 'trace_id', 'own_account', 'authorised_by', 'item_index'],
         properties: {
-          date: n('string', 'Date actioned / execution date, YYYY-MM-DD'),
+          date: str('Date actioned / execution date, YYYY-MM-DD'),
           amount: n('number'),
-          payee: n('string', 'Recipient name as printed'),
-          payee_bank: n('string'),
-          payee_account: n('string'),
-          reference: n('string', 'Reference shown to the payee'),
-          payment_name: n('string', 'The payment name / "From:" own reference (e.g. "Bore Hole", "labour 50%")'),
-          trace_id: n('string'),
-          own_account: n('string'),
+          payee: str('Recipient name as printed'),
+          payee_bank: str(),
+          payee_account: str(),
+          reference: str('Reference shown to the payee'),
+          payment_name: str('The payment name / "From:" own reference (e.g. "Bore Hole", "labour 50%")'),
+          trace_id: str(),
+          own_account: str(),
           authorised_by: { type: 'array', items: { type: 'string' }, description: 'People in the authorisation audit trail' },
           item_index: n('integer', '0-based budget item this payment is for, or null'),
         },
@@ -187,7 +191,7 @@ For each statement transaction set kind:
 - other_in / other_out: anything else
 For payments, set item_index to the budget item it is for when the reference or payee makes it clear.
 
-Return plain numbers (no currency symbols or separators). Dates as YYYY-MM-DD; when a statement row shows only day and month, take the year from the statement period. Do not invent values; use null. Add short warnings for anything a reviewer must check (unreadable figures, balances that don't add up, a payment without a matching statement line in this file is fine — don't warn about that).`;
+Return plain numbers (no currency symbols or separators). Dates as YYYY-MM-DD; when a statement row shows only day and month, take the year from the statement period. Do not invent values: leave text empty ("") and numbers null when not shown. Add short warnings for anything a reviewer must check (unreadable figures, balances that don't add up, a payment without a matching statement line in this file is fine — don't warn about that).`;
 
   const client = new Anthropic();
   const request: any = {
@@ -229,8 +233,8 @@ Return plain numbers (no currency symbols or separators). Dates as YYYY-MM-DD; w
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
   const statements = (Array.isArray(out.statements) ? out.statements : []).map((s: any) => ({
     bank_name: s.bank_name || null,
-    statement_no: s.statement_no ?? null,
-    account_no: s.account_no ?? null,
+    statement_no: s.statement_no || null,
+    account_no: s.account_no || null,
     period_from: okDate(s.period_from),
     period_to: okDate(s.period_to),
     opening_balance: num(s.opening_balance),
