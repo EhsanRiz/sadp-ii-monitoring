@@ -19,7 +19,7 @@ import { supabase } from '../lib/supabase';
 import { useData, fmtDate, fmtDateTime } from '../lib/data';
 import {
   loadBundle, updateReport, deleteReport, addLine, updateLine, deleteLine, addTxn, updateTxn, deleteTxn, updateDoc, deleteDoc,
-  uploadDoc, extractDoc, docUrl, docBytes, applySync, importBudgetLines, saveReport, reopenReport, buildModel, readinessIssues,
+  uploadDoc, extractDoc, docUrl, docBytes, syncReport, syncPending, importBudgetLines, saveReport, reopenReport, buildModel, readinessIssues,
   totals, incurredByLine, popFor, txnSection, packDocs, standardCoverHtml, acct, dmy, SECTIONS, SECTION, KINDS, MILESTONE_LABEL,
   type Report, type ReportBundle, type ReportLine, type ReportDoc, type Txn, type TxnKind, type Section as Sec, type VersionRow, type ReportModel, type Milestone,
 } from '../lib/report';
@@ -66,6 +66,21 @@ export function ReportEditor({ id, onBack }: { id: string; onBack: () => void })
       if (timer.current) window.clearTimeout(timer.current);
     };
   }, [id, reload]);
+
+  // If documents were read but the cashbook missed them (page closed mid-batch,
+  // a network hiccup…), catch up as soon as the report is opened. Once per
+  // distinct state, so a failing sync doesn't loop.
+  const autoSynced = useRef<string>('');
+  useEffect(() => {
+    if (!b || !canEdit || b.report.status !== 'draft' || !syncPending(b)) return;
+    const sig = `${b.docs.filter((d) => d.extraction_status === 'done').length}:${b.txns.length}:${b.report.updated_at}`;
+    if (autoSynced.current === sig) return;
+    autoSynced.current = sig;
+    syncReport(b.report.id).then((n) => {
+      if (n) toast.ok('Cashbook updated from the documents — please check it');
+      reload();
+    });
+  }, [b, canEdit, reload]);
 
   if (loadErr) return <div className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">Could not load: {loadErr}</div>;
   if (!b) return <div className="py-10 text-center text-sm text-slate-500">Loading…</div>;
@@ -324,8 +339,7 @@ function DocsEditor({ b, editable, onDoc, reload }: { b: Bundle; editable: boole
   const input = useRef<HTMLInputElement>(null);
 
   const sync = useCallback(async () => {
-    const fresh = await loadBundle(b.report.id);
-    const n = await applySync(fresh);
+    const n = await syncReport(b.report.id);
     reload();
     return n;
   }, [b.report.id, reload]);
@@ -352,17 +366,22 @@ function DocsEditor({ b, editable, onDoc, reload }: { b: Bundle; editable: boole
     const worker = async () => {
       for (let d = queue.shift(); d; d = queue.shift()) {
         onDoc({ ...d, extraction_status: 'extracting' });
-        const done = await extractDoc(d.id);
-        setBusy((n) => n - 1);
-        if (done) {
-          ok++;
-          onDoc(done);
+        try {
+          const done = await extractDoc(d.id);
+          if (done) {
+            ok++;
+            onDoc(done);
+            added += await sync(); // cashbook fills as each document is read
+          }
+        } finally {
+          setBusy((n) => n - 1);
         }
       }
     };
-    await Promise.all([worker(), worker()]);
-    const n = await sync();
-    if (ok) toast.ok(`${ok} document${ok > 1 ? 's' : ''} read${n ? ' — cashbook updated, please check it' : ''}`);
+    let added = 0;
+    await Promise.allSettled([worker(), worker()]);
+    added += await sync();
+    if (ok) toast.ok(`${ok} document${ok > 1 ? 's' : ''} read${added ? ' — cashbook updated, please check it' : ''}`);
     else reload();
   }
 
