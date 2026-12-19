@@ -101,7 +101,7 @@ Migration `490_mgp_purchases.sql`.
 
 ### Emailed documents (`#budget/inbox`)
 
-Staff can email documents instead of uploading them: send to **docs@4dcs.co.za** from an
+Staff can email documents instead of uploading them: send to **docs@in.4dcs.co.za** from an
 `@4dclimatesolutions.com` address, with the enterprise name (and `M1`/`M2`) in the subject,
 e.g. `Masotsa M2`, and the quotations, procurement plan and/or bank documents attached.
 
@@ -115,6 +115,8 @@ e.g. `Masotsa M2`, and the quotations, procurement plan and/or bank documents at
   budget items (budgeted amounts left blank for staff) and the cheapest quote is proposed.
 - Nothing is saved or submitted automatically. Unmatched emails wait in the Inbox tab for
   someone to choose the enterprise; failed files can be processed again there.
+- 4dcs.co.za's own mail is on Zoho, so Email Routing is enabled only for the subdomain
+  `in.4dcs.co.za` (Email Routing → Settings → Subdomains); Zoho's MX records stay untouched.
 - Setup: Email Routing address → "Send to Worker" `mgp-inbound-mail`; GitHub secrets
   `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `INBOUND_EMAIL_SECRET` (same value as the
   edge-function secret) — `.github/workflows/deploy-inbound-mail.yml` deploys the worker.

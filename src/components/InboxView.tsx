@@ -13,7 +13,7 @@ import { useData, fmtDateTime } from '../lib/data';
 import { Button, Empty, inputCls, toast } from './ui';
 import { EnterprisePicker } from './EnterprisePicker';
 
-export const INBOX_ADDRESS = 'docs@4dcs.co.za';
+export const INBOX_ADDRESS = 'docs@in.4dcs.co.za';
 
 interface InboxFile {
   id: string;
