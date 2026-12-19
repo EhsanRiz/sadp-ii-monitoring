@@ -1,0 +1,17 @@
+{
+  "name": "mgp-inbound-mail",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Email Worker: emails to the tracker's address \u2192 Supabase edge function mgp-inbound",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "test": "sed \"s#^import { EmailMessage } from 'cloudflare:email';#const EmailMessage = class {};#\" src/index.js > test/worker-under-test.mjs && node test/parse.test.mjs; rm -f test/worker-under-test.mjs"
+  },
+  "dependencies": {
+    "mimetext": "^3.0.28",
+    "postal-mime": "^4.2.1"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

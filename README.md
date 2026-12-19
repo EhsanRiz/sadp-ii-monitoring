@@ -99,6 +99,26 @@ What each enterprise is buying, from whom, for how much — for internal monitor
 
 Migration `490_mgp_purchases.sql`.
 
+### Emailed documents (`#budget/inbox`)
+
+Staff can email documents instead of uploading them: send to **docs@4dcs.co.za** from an
+`@4dclimatesolutions.com` address, with the enterprise name (and `M1`/`M2`) in the subject,
+e.g. `Masotsa M2`, and the quotations, procurement plan and/or bank documents attached.
+
+- Cloudflare Email Routing (4dcs.co.za) → Email Worker `workers/inbound-mail` → edge function
+  `mgp-inbound` (`?action=receive`, shared secret `INBOUND_EMAIL_SECRET`). The worker sends the
+  function's reply back to the sender.
+- `mgp-inbound` matches the enterprise (`mgp_match_enterprise`), stores the files in bucket
+  `mgp-inbox`, and reads each one separately: quotations → draft budget allocation (then
+  `mgp-extract-quotation`), procurement plan → budget items, bank documents → milestone report
+  (then `mgp-extract-report-doc`). When the last file is done, loose quotes are grouped into
+  budget items (budgeted amounts left blank for staff) and the cheapest quote is proposed.
+- Nothing is saved or submitted automatically. Unmatched emails wait in the Inbox tab for
+  someone to choose the enterprise; failed files can be processed again there.
+- Setup: Email Routing address → "Send to Worker" `mgp-inbound-mail`; GitHub secrets
+  `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `INBOUND_EMAIL_SECRET` (same value as the
+  edge-function secret) — `.github/workflows/deploy-inbound-mail.yml` deploys the worker.
+
 ## Milestone reports (`#reports`)
 
 Builds the financial part of an enterprise's milestone report: the **Cashbook**,

@@ -1,0 +1,49 @@
+name: Deploy inbound-mail worker
+
+# Deploys workers/inbound-mail (the tracker's document inbox) to Cloudflare.
+# Needs these repository secrets (Settings → Secrets and variables → Actions):
+#   CLOUDFLARE_API_TOKEN   — token with "Workers Scripts: Edit" on the account
+#   CLOUDFLARE_ACCOUNT_ID  — the Cloudflare account ID
+#   INBOUND_EMAIL_SECRET   — same value as the INBOUND_EMAIL_SECRET edge-function secret in Supabase
+# Without them the tests still run and the deploy step is skipped.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'workers/inbound-mail/**'
+      - '.github/workflows/deploy-inbound-mail.yml'
+  pull_request:
+    paths:
+      - 'workers/inbound-mail/**'
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+    defaults:
+      run:
+        working-directory: workers/inbound-mail
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - name: Deploy to Cloudflare
+        if: github.event_name != 'pull_request' && env.HAS_CF_TOKEN == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: workers/inbound-mail
+          secrets: |
+            INBOUND_SECRET
+        env:
+          INBOUND_SECRET: ${{ secrets.INBOUND_EMAIL_SECRET }}
+      - name: Deploy skipped
+        if: github.event_name != 'pull_request' && env.HAS_CF_TOKEN != 'true'
+        run: echo "::notice::CLOUDFLARE_API_TOKEN is not set — worker not deployed. See the comments at the top of this workflow."

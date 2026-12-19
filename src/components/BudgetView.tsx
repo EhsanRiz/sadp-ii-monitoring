@@ -15,12 +15,13 @@ import { EnterprisePicker } from './EnterprisePicker';
 import { MoneyInput } from './MoneyInput';
 import { PurchasesView } from './PurchasesView';
 import { SuppliersView } from './SuppliersView';
+import { InboxView } from './InboxView';
 import { loadPurchaseData, type PurchaseData } from '../lib/purchases';
 
-type Tab = 'allocations' | 'purchases' | 'suppliers';
+type Tab = 'allocations' | 'purchases' | 'suppliers' | 'inbox';
 function hashTab(): Tab {
   const h = window.location.hash;
-  return h === '#budget/purchases' ? 'purchases' : h === '#budget/suppliers' ? 'suppliers' : 'allocations';
+  return h === '#budget/purchases' ? 'purchases' : h === '#budget/suppliers' ? 'suppliers' : h === '#budget/inbox' ? 'inbox' : 'allocations';
 }
 
 function hashId(): string | null {
@@ -44,7 +45,7 @@ export function BudgetView() {
     }
   }, []);
   useEffect(() => {
-    if (tab === 'allocations') return;
+    if (tab === 'allocations' || tab === 'inbox') return;
     reloadPurchases();
     let t: number | null = null;
     const later = () => {
@@ -142,6 +143,7 @@ export function BudgetView() {
             ['allocations', 'Allocations'],
             ['purchases', 'Purchases'],
             ['suppliers', 'Suppliers'],
+            ['inbox', 'Inbox'],
           ] as [Tab, string][]
         ).map(([k, l]) => (
           <button
@@ -155,6 +157,7 @@ export function BudgetView() {
       </div>
 
       {tab === 'purchases' && (pdata ? <PurchasesView data={pdata} onOpen={(id) => open(id)} /> : <div className="py-8 text-center text-sm text-slate-500">Loading…</div>)}
+      {tab === 'inbox' && <InboxView onOpenAllocation={(id) => open(id)} />}
       {tab === 'suppliers' && (pdata ? <SuppliersView data={pdata} reload={reloadPurchases} /> : <div className="py-8 text-center text-sm text-slate-500">Loading…</div>)}
 
       {tab === 'allocations' && (<>
