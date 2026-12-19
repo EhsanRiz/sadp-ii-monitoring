@@ -8,7 +8,7 @@ const boundary = 'XYZ';
 const pdf = Buffer.from('%PDF-1.4 fake quotation').toString('base64');
 const raw = [
   'From: Tlali M <tlali@4dclimatesolutions.com>',
-  'To: docs@4dcs.co.za',
+  'To: docs@in.4dcs.co.za',
   'Subject: Masotsa M2 quotes',
   'Message-ID: <abc@mail.gmail.com>',
   'MIME-Version: 1.0',
