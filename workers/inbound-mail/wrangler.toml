@@ -1,0 +1,15 @@
+# Cloudflare Email Worker for the MGP Tracker's document inbox.
+# Deployed by .github/workflows/deploy-inbound-mail.yml (or `npx wrangler deploy`).
+# After deploying: Cloudflare dashboard → 4dcs.co.za → Email → Email Routing →
+# Routing rules → Create address (e.g. docs@4dcs.co.za) → action "Send to a Worker" → mgp-inbound-mail.
+name = "mgp-inbound-mail"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+INBOUND_URL = "https://urvecgqgxjwlznltjeap.supabase.co/functions/v1/mgp-inbound?action=receive"
+STAFF_DOMAIN = "4dclimatesolutions.com"
+
+# Secret (set by the GitHub workflow, or `npx wrangler secret put INBOUND_SECRET`):
+#   INBOUND_SECRET — must equal the INBOUND_EMAIL_SECRET edge-function secret in Supabase.
