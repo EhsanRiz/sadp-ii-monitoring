@@ -682,6 +682,8 @@ function QuoteCard({ q, lines, editable, onQuote, reload }: { q: Quotation; line
 // ---------------------------------------------------------------------------
 
 function AllocationEditor({ b, editable, onLine }: { b: Bundle; editable: boolean; onLine: (l: BudgetLine | null) => void }) {
+  const { me } = useData();
+  const userName = me?.full_name ?? null;
   const lines = [...b.lines].sort((x, y) => x.position - y.position);
   const [filling, setFilling] = useState(false);
 
@@ -786,14 +788,38 @@ function AllocationEditor({ b, editable, onLine }: { b: Bundle; editable: boolea
               </span>
             </div>
             <div className="mt-2">
-              <div className="mb-1 flex items-center justify-between">
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-600">Comments</span>
-                {editable && p && (
-                  <button className="text-xs text-brand hover:underline" onClick={async () => onLine(await updateLine(l.id, { comments: draftComment(l, b.quotations) }))}>
-                    Suggest comment
-                  </button>
-                )}
+                <div className="flex items-center gap-3">
+                  {editable && p && (
+                    <button className="text-xs text-brand hover:underline" onClick={async () => onLine(await updateLine(l.id, { comments: draftComment(l, b.quotations) }))}>
+                      Suggest comment
+                    </button>
+                  )}
+                  <label
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium ${l.approved ? 'border-green-600 bg-green-50 text-green-800' : 'border-slate-300 text-slate-600'} ${editable ? 'cursor-pointer' : 'opacity-80'}`}
+                    title={l.approved && l.approved_by_name ? `Approved by ${l.approved_by_name}${l.approved_at ? ` · ${fmtDateTime(l.approved_at)}` : ''}` : 'Tick when this item has been checked and approved'}
+                  >
+                    <input
+                      type="checkbox"
+                      className="h-3.5 w-3.5 accent-green-700"
+                      checked={!!l.approved}
+                      disabled={!editable}
+                      onChange={async (e) => {
+                        const on = e.target.checked;
+                        onLine(await updateLine(l.id, { approved: on, approved_by_name: on ? userName : null, approved_at: on ? new Date().toISOString() : null }));
+                      }}
+                    />
+                    {l.approved ? 'Approved' : 'Approve'}
+                  </label>
+                </div>
               </div>
+              {l.approved && l.approved_by_name && (
+                <div className="mb-1 text-[11px] text-green-800">
+                  Approved by {l.approved_by_name}
+                  {l.approved_at ? ` · ${fmtDateTime(l.approved_at)}` : ''}
+                </div>
+              )}
               <Field multiline value={l.comments} disabled={!editable} placeholder="Why this supplier; what happens to any balance" onCommit={async (val) => onLine(await updateLine(l.id, { comments: val.trim() || null }))} />
             </div>
           </div>
@@ -1136,6 +1162,11 @@ function DocPreview({ m }: { m: DocModel }) {
                 {[l.item, l.budgeted, l.quoted_amounts, l.quoted_suppliers, l.proposed, l.variance, l.comments].map((c, j) => (
                   <td key={j} className="whitespace-pre-line border border-black px-1.5 py-1">
                     {c}
+                    {j === 6 && l.approved && (
+                      <div className="mt-1 inline-flex items-center gap-1 rounded bg-green-100 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-green-800" title="Shown here only — not printed on the form">
+                        <CheckCircle2 size={11} /> Approved
+                      </div>
+                    )}
                   </td>
                 ))}
               </tr>
