@@ -18,7 +18,8 @@
 // The app turns statement transactions into cashbook entries and matches the
 // payments to them.
 //
-// Runs as the calling user (their JWT) — RLS decides access. Body: { doc_id }
+// Runs as the calling user (their JWT) — RLS decides access — except calls from
+// mgp-inbound, which carry the shared INBOUND_EMAIL_SECRET. Body: { doc_id }
 // ============================================================================
 import { createClient } from '@supabase/supabase-js';
 import Anthropic from '@anthropic-ai/sdk';
@@ -131,10 +132,17 @@ Deno.serve(async (req) => {
   }
   if (!docId) return json({ error: 'doc_id is required' }, 400);
 
-  const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
-    global: { headers: { Authorization: auth } },
-    auth: { persistSession: false },
-  });
+  // mgp-inbound (emailed documents) calls with the shared inbox secret and has
+  // no user token: it gets a service client. Everyone else acts as themselves
+  // (RLS decides what they may read and change).
+  const inboundSecret = Deno.env.get('INBOUND_EMAIL_SECRET') ?? '';
+  const internal = inboundSecret !== '' && req.headers.get('x-inbound-secret') === inboundSecret;
+  const db = internal
+    ? createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } })
+    : createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
+        global: { headers: { Authorization: auth } },
+        auth: { persistSession: false },
+      });
 
   const { data: d, error: dErr } = await db.from('mgp_report_docs').select('*').eq('id', docId).maybeSingle();
   if (dErr) return json({ error: dErr.message }, 400);
