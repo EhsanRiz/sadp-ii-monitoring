@@ -67,6 +67,10 @@ export interface BudgetLine {
   category: Category | null;
   quantity: number | null;
   unit: string | null;
+  /** 530: internal review tick (not printed on the form) */
+  approved: boolean;
+  approved_by_name: string | null;
+  approved_at: string | null;
   updated_by: string | null;
   updated_at: string;
 }
@@ -266,6 +270,8 @@ export interface DocLine {
   proposed: string;
   variance: string;
   comments: string;
+  /** shown on screen only, never in the .docx / PDF */
+  approved?: boolean;
 }
 
 export interface DocModel {
@@ -306,6 +312,7 @@ export function buildDocModel({ allocation: a, lines, quotations }: AllocationBu
       proposed: p ? `${quoteLabel(p)}\n${money(num(p.amount_lsl))}` : '',
       variance: v === null ? '' : v === 0 ? 'NIL' : money(v),
       comments: l.comments ?? '',
+      approved: !!l.approved,
     };
   });
   const ms = a.milestone === 'm1' ? '1' : '2';
