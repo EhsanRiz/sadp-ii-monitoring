@@ -13,6 +13,9 @@
 import type { DocModel } from './budget';
 
 const TEMPLATE_URL = '/templates/budget-allocation.docx';
+/** Light green fill for budget items ticked "Approved" (Word's Green, Lighter 80%). */
+const APPROVED_HEX = 'E2EFDA';
+const APPROVED_RGB: [number, number, number] = [226, 239, 218];
 
 function saveBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
@@ -35,9 +38,26 @@ export async function docxBlob(m: DocModel): Promise<Blob> {
   const res = await fetch(TEMPLATE_URL);
   if (!res.ok) throw new Error('Could not load the Word template');
   const zip = new PizZip(await res.arrayBuffer());
+  // The budget-item row is repeated once per line; each copy keeps the template
+  // row's w14:paraId, which is how approved rows are found again after rendering.
+  const tpl = zip.file('word/document.xml')?.asText() ?? '';
+  const at = tpl.indexOf('{#lines}');
+  const rowStart = at < 0 ? -1 : tpl.lastIndexOf('<w:tr ', at);
+  const rowId = rowStart < 0 ? null : /w14:paraId="([0-9A-F]+)"/.exec(tpl.slice(rowStart, at))?.[1] ?? null;
+
   const doc = new Docxtemplater(zip, { paragraphLoop: true, linebreaks: true, nullGetter: () => '' });
   doc.render({ ...m, beneficiary_rep: padName(m.beneficiary_rep) });
-  return doc.getZip().generate({
+  const out = doc.getZip();
+  if (rowId && m.lines.some((l) => l.approved)) {
+    let i = 0;
+    const xml = out.file('word/document.xml')!.asText().replace(/<w:tr [\s\S]*?<\/w:tr>/g, (row) => {
+      if (!row.includes(`w14:paraId="${rowId}"`)) return row;
+      const approved = m.lines[i++]?.approved;
+      return approved ? row.replace(/<w:shd [^>]*\/>/g, `<w:shd w:val="clear" w:color="auto" w:fill="${APPROVED_HEX}"/>`) : row;
+    });
+    out.file('word/document.xml', xml);
+  }
+  return out.generate({
     type: 'blob',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     compression: 'DEFLATE',
@@ -154,6 +174,9 @@ export async function pdfBlob(m: DocModel): Promise<Blob> {
     body,
     headStyles: { fillColor: [217, 217, 217], textColor: 0, fontStyle: 'bold', fontSize: 8.5 },
     bodyStyles: { fillColor: [238, 236, 225], minCellHeight: 14 },
+    didParseCell: (data) => {
+      if (data.section === 'body' && m.lines[data.row.index]?.approved) data.cell.styles.fillColor = APPROVED_RGB;
+    },
     didDrawCell: (data) => {
       // Milestone line in the first (grey) header row, with red figures.
       if (data.section === 'head' && data.row.index === 0 && data.column.index === 0) {
