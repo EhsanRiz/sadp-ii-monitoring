@@ -29,7 +29,7 @@ interface InboxFile {
 }
 interface InboxRow {
   id: string;
-  created_at: string;
+  received_at: string;
   from_email: string;
   from_name: string | null;
   subject: string | null;
@@ -73,7 +73,7 @@ async function loadInbox(): Promise<InboxRow[]> {
   const { data, error } = await supabase
     .from('mgp_inbox')
     .select('*, files:mgp_inbox_files(*)')
-    .order('created_at', { ascending: false })
+    .order('received_at', { ascending: false })
     .limit(100);
   if (error) throw error;
   return (data ?? []).map((r: any) => ({ ...r, files: [...(r.files ?? [])].sort((a: InboxFile, b: InboxFile) => a.position - b.position) }));
@@ -213,7 +213,7 @@ function InboxCard({ row: r, entName, canEdit, onOpenAllocation }: { row: InboxR
           <div className="truncate font-semibold">{r.subject || '(no subject)'}</div>
           <div className="text-xs text-slate-500">
             {r.from_name ? `${r.from_name} · ` : ''}
-            {r.from_email} · {fmtDateTime(r.created_at)}
+            {r.from_email} · {fmtDateTime(r.received_at)}
           </div>
         </div>
         <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${cls}`}>

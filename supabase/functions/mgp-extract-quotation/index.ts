@@ -9,7 +9,9 @@
 // for anything a person should check (typos in figures, rate cards, bad totals).
 //
 // Runs as the calling user (their JWT): RLS decides what they may read/write,
-// and the storage download uses the same token. No service-role key is used.
+// and the storage download uses the same token. The one exception is
+// mgp-inbound (emailed documents), which proves itself with the shared
+// INBOUND_EMAIL_SECRET and gets a service client.
 // Body: { quotation_id: uuid }
 // ============================================================================
 import { createClient } from '@supabase/supabase-js';
@@ -99,10 +101,17 @@ Deno.serve(async (req) => {
   }
   if (!quotationId) return json({ error: 'quotation_id is required' }, 400);
 
-  const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
-    global: { headers: { Authorization: auth } },
-    auth: { persistSession: false },
-  });
+  // mgp-inbound (emailed documents) calls with the shared inbox secret and has
+  // no user token: it gets a service client. Everyone else acts as themselves
+  // (RLS decides what they may read and change).
+  const inboundSecret = Deno.env.get('INBOUND_EMAIL_SECRET') ?? '';
+  const internal = inboundSecret !== '' && req.headers.get('x-inbound-secret') === inboundSecret;
+  const db = internal
+    ? createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } })
+    : createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
+        global: { headers: { Authorization: auth } },
+        auth: { persistSession: false },
+      });
 
   const { data: q, error: qErr } = await db.from('mgp_quotations').select('*').eq('id', quotationId).maybeSingle();
   if (qErr) return json({ error: qErr.message }, 400);

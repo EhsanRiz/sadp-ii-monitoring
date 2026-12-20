@@ -272,6 +272,9 @@ async function processFile(fileId: string) {
 
     if (kind === 'quotation') {
       const alloc = await draftAllocation(inbox, ent);
+      // the same email sent twice must not add the same quotes twice
+      const { data: same } = await db.from('mgp_quotations').select('id').eq('allocation_id', alloc.id).eq('original_filename', f.filename).eq('size_bytes', f.size_bytes).limit(1);
+      if (same?.length) throw new Skip('Already in the budget allocation (the same file was sent before).');
       const path = `${alloc.id}/${crypto.randomUUID()}.${MIME_EXT[f.mime_type]}`;
       const up = await db.storage.from('mgp-quotations').upload(path, bytes, { contentType: f.mime_type });
       if (up.error) throw new Error(`Could not store the quotation: ${up.error.message}`);
@@ -283,6 +286,8 @@ async function processFile(fileId: string) {
       if (error) throw error;
       await setFile(f.id, { quotation_id: q.id });
       const r = await callFunction('mgp-extract-quotation', { quotation_id: q.id });
+      // never leave the card stuck on "Reading…": staff can press "Read again"
+      if (r.error) await db.from('mgp_quotations').update({ extraction_status: 'failed', extraction_notes: `Not read: ${r.error}` }).eq('id', q.id).in('extraction_status', ['pending', 'extracting']);
       await setFile(f.id, { status: 'done', note: r.error ? `Added to the budget allocation, but reading it failed: ${r.error}` : `Quotation from ${r.quotation?.supplier ?? 'unknown supplier'} added to the budget allocation` });
     } else if (kind === 'procurement_plan') {
       const alloc = await draftAllocation(inbox, ent);
@@ -290,6 +295,8 @@ async function processFile(fileId: string) {
       await setFile(f.id, { status: 'done', note: n ? `${n} budget item${n > 1 ? 's' : ''} added from the procurement plan` : 'Procurement plan read — no new budget items for this milestone' });
     } else if (kind === 'bank_document') {
       const rep = await draftReport(inbox, ent);
+      const { data: same } = await db.from('mgp_report_docs').select('id').eq('report_id', rep.id).eq('original_filename', f.filename).eq('size_bytes', f.size_bytes).limit(1);
+      if (same?.length) throw new Skip('Already in the milestone report (the same file was sent before).');
       const path = `${rep.id}/${crypto.randomUUID()}.${MIME_EXT[f.mime_type]}`;
       const up = await db.storage.from('mgp-reports').upload(path, bytes, { contentType: f.mime_type });
       if (up.error) throw new Error(`Could not store the document: ${up.error.message}`);
@@ -301,6 +308,7 @@ async function processFile(fileId: string) {
       if (error) throw error;
       await setFile(f.id, { report_doc_id: d.id });
       const r = await callFunction('mgp-extract-report-doc', { doc_id: d.id });
+      if (r.error) await db.from('mgp_report_docs').update({ extraction_status: 'failed', extraction_notes: `Not read: ${r.error}` }).eq('id', d.id).in('extraction_status', ['pending', 'extracting']);
       await setFile(f.id, { status: 'done', note: r.error ? `Added to the milestone report, but reading it failed: ${r.error}` : 'Added to the milestone report (the cashbook fills when the report is opened)' });
     } else {
       await setFile(f.id, { status: 'skipped', note: 'Not a quotation, procurement plan or bank document — left out.' });
@@ -320,7 +328,7 @@ async function setFile(id: string, patch: Record<string, unknown>) {
 async function callFunction(name: string, body: unknown): Promise<any> {
   const res = await fetch(`${SB_URL}/functions/v1/${name}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SERVICE_KEY}`, apikey: SERVICE_KEY },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SERVICE_KEY}`, apikey: SERVICE_KEY, 'x-inbound-secret': SECRET },
     body: JSON.stringify(body),
   });
   const out = await res.json().catch(() => ({}));
