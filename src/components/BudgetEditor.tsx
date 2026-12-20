@@ -1162,11 +1162,6 @@ function DocPreview({ m }: { m: DocModel }) {
                 {[l.item, l.budgeted, l.quoted_amounts, l.quoted_suppliers, l.proposed, l.variance, l.comments].map((c, j) => (
                   <td key={j} className="whitespace-pre-line border border-black px-1.5 py-1">
                     {c}
-                    {j === 6 && l.approved && (
-                      <div className="mt-1 inline-flex items-center gap-1 rounded bg-green-100 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-green-800" title="Shown here only — not printed on the form">
-                        <CheckCircle2 size={11} /> Approved
-                      </div>
-                    )}
                   </td>
                 ))}
               </tr>
